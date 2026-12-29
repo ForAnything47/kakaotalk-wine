@@ -1,0 +1,172 @@
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2322,11 +2322,64 @@
+     return set_focus_window( hwnd );
+ }
+ 
++/* Explorer receives the tray input. The owner gets only a notification,
++ * so its input queue may still predate the foreground tray's click.
++ * Only credit the owner when it actually requests activation itself. */
++static BOOL credit_kakao_tray_input( HWND hwnd )
++{
++    static const WCHAR cls[] = u"__wine_tray_icon";
++    WCHAR buf[64];
++    UNICODE_STRING name = {0, sizeof(buf), buf};
++    const WCHAR *path, *p;
++    const char *opt;
++    HWND tray, owner;
++    DWORD tick, style;
++    BOOL ret;
++
++    if (!(opt = getenv( "WINE_KWIN_TRAY_TIME" )) || strcmp( opt, "1" )) return FALSE;
++    path = RtlGetCurrentPeb()->ProcessParameters->ImagePathName.Buffer;
++    if (!path) return FALSE;
++    if ((p = wcsrchr( path, '\\' ))) path = p + 1;
++    if ((p = wcsrchr( path, '/' ))) path = p + 1;
++    if (wcsicmp( path, u"KakaoTalkUI.exe" )) return FALSE;
++    if (!hwnd || get_window_thread( hwnd, NULL ) != GetCurrentThreadId()) return FALSE;
++    style = get_window_long( hwnd, GWL_STYLE );
++    if ((style & (WS_VISIBLE | WS_MINIMIZE | WS_CHILD | WS_DISABLED)) != WS_VISIBLE ||
++        (get_window_long( hwnd, GWL_EXSTYLE ) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) ||
++        NtUserGetWindowRelative( hwnd, GW_OWNER )) return FALSE;
++    tray = NtUserGetForegroundWindow();
++    if (!tray || NtUserGetClassName( tray, FALSE, &name ) != ARRAY_SIZE(cls) - 1 ||
++        memcmp( buf, cls, sizeof(cls) - sizeof(WCHAR) )) return FALSE;
++    owner = NtUserGetProp( tray, u"__wine_kakao_dbl_owner" );
++    if (!owner || get_window_thread( owner, NULL ) != GetCurrentThreadId()) return FALSE;
++    tick = HandleToULong( NtUserRemoveProp( tray, u"__wine_kakao_dbl_tick" ) );
++    if (!tick || NtGetTickCount() - tick >= 500 || NtUserGetForegroundWindow() != tray) return FALSE;
++
++    SERVER_START_REQ( set_user_input_time )
++    {
++        req->set = 1;
++        ret = !wine_server_call( req );
++    }
++    SERVER_END_REQ;
++    TRACE( "tray input credit hwnd %p age %u result %u\n", hwnd, NtGetTickCount() - tick, ret );
++    return ret;
++}
++
+ /*****************************************************************
+  *           NtUserSetForegroundWindow  (win32u.@)
+  */
+ BOOL WINAPI NtUserSetForegroundWindow( HWND hwnd )
+ {
++    DWORD saved = RtlGetLastWin32Error();
++
++    if (set_foreground_window( hwnd, FALSE, FALSE )) return TRUE;
++    if (RtlGetLastWin32Error() != ERROR_ACCESS_DENIED) return FALSE;
++    if (!credit_kakao_tray_input( hwnd ))
++    {
++        RtlSetLastWin32Error( ERROR_ACCESS_DENIED );
++        return FALSE;
++    }
++    RtlSetLastWin32Error( saved );
+     return set_foreground_window( hwnd, FALSE, FALSE );
+ }
+ 
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1638,6 +1638,50 @@
+                      x11drv_atom(_XEMBED_INFO), 32, PropModeReplace, (unsigned char*)info, 2 );
+ }
+ 
++/* The tray proxy belongs to explorer, not to the window being restored.
++ * Associate a single recent click with the thread that owns the icon. */
++static DWORD take_tray_restore_tick( struct x11drv_win_data *data, HWND foreground )
++{
++    static const WCHAR cls[] = u"__wine_tray_icon";
++    WCHAR buf[64];
++    UNICODE_STRING name = {0, sizeof(buf), buf};
++    const char *opt;
++    DWORD tick, style;
++    HWND owner;
++
++    if (!foreground || data->embedded || data->tray_menu || !process_name ||
++        strcmp( process_name, "kakaotalkui.exe" ) || is_virtual_desktop()) return 0;
++    if (!(opt = getenv( "WINE_KWIN_TRAY_TIME" )) || strcmp( opt, "1" )) return 0;
++    if (NtUserGetClassName( foreground, FALSE, &name ) != ARRAY_SIZE(cls) - 1 ||
++        memcmp( buf, cls, sizeof(cls) - sizeof(WCHAR) )) return 0;
++    owner = NtUserGetProp( foreground, u"__wine_kakao_dbl_owner" );
++    if (!owner || NtUserGetWindowThread( owner, NULL ) != NtUserGetWindowThread( data->hwnd, NULL )) return 0;
++    style = NtUserGetWindowLongW( data->hwnd, GWL_STYLE );
++    if ((style & (WS_VISIBLE | WS_CHILD | WS_DISABLED)) != WS_VISIBLE ||
++        (NtUserGetWindowLongW( data->hwnd, GWL_EXSTYLE ) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) ||
++        NtUserGetWindowRelative( data->hwnd, GW_OWNER )) return 0;
++    tick = HandleToULong( NtUserRemoveProp( foreground, u"__wine_kakao_dbl_tick" ) );
++    TRACE( "tray restore candidate %p tray %p tick %u age %u\n", data->hwnd, foreground, tick, NtGetTickCount() - tick );
++    return tick && NtGetTickCount() - tick < 500 ? tick : 0;
++}
++
++/* The WM_STATE reply to Wine's withdrawal carries an X server timestamp.
++ * Subtract elapsed time so a subsequent user action still wins. */
++static void apply_tray_restore_time( struct x11drv_win_data *data, BOOL activate )
++{
++    XEvent *event = x11drv_thread_data()->current_event;
++    DWORD age = NtGetTickCount() - data->tray_restore_tick, stamp;
++
++    data->tray_restore_tick = 0;
++    if (!activate || age >= 500 || !event || event->type != PropertyNotify ||
++        event->xproperty.window != data->whole_window || event->xproperty.atom != x11drv_atom(WM_STATE) ||
++        !event->xproperty.time) return;
++    stamp = event->xproperty.time - age;
++    if (!stamp || stamp == ~0u) return;
++    TRACE( "tray restore user time %p/%lx time %u age %u\n", data->hwnd, data->whole_window, stamp, age );
++    window_set_user_time( data, stamp, FALSE );
++}
++
+ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, BOOL activate )
+ {
+     UINT old_state = data->pending_state.wm_state;
+@@ -1664,6 +1708,7 @@
+         if (data->wm_state_serial) return;
+ 
+         WARN( "window %p/%lx is iconic, remapping to workaround Mutter issues.\n", data->hwnd, data->whole_window );
++        data->tray_restore_tick = take_tray_restore_tick( data, foreground );
+         window_set_wm_state( data, WithdrawnState, FALSE );
+         window_set_wm_state( data, NormalState, activate );
+         return;
+@@ -1690,6 +1735,7 @@
+         /* try forcing activation if the window is supposed to be foreground or if it is fullscreen */
+         if (data->hwnd == foreground || data->is_fullscreen) activate = TRUE;
+         window_set_user_time( data, activate ? -1 : 0, TRUE );
++        if (data->tray_restore_tick) apply_tray_restore_time( data, activate );
+     }
+ 
+     data->pending_state.wm_state = new_state;
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -704,6 +704,7 @@
+     Pixmap         icon_mask;
+     unsigned long *icon_bits;
+     unsigned int   icon_size;
++    DWORD          tray_restore_tick; /* one Iconic -> Withdrawn -> Normal transition */
+     Time           user_time;
+ 
+     struct window_state desired_state; /* window state tracking the desired / win32 state */
+--- a/programs/explorer/systray.c
++++ b/programs/explorer/systray.c
+@@ -472,6 +472,23 @@
+         lp = MAKELPARAM( msg, icon->id );
+     }
+ 
++    /* XEmbed's proxy may send CurrentTime. Mark only a double-click already
++     * recognized by user32, before dispatching the asynchronous callback. */
++    if (msg == WM_LBUTTONDBLCLK || msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
++    {
++        WCHAR opt[2];
++        if (GetEnvironmentVariableW( L"WINE_KWIN_TRAY_TIME", opt, ARRAY_SIZE(opt) ) == 1 && opt[0] == '1')
++        {
++            RemovePropW( icon->window, L"__wine_kakao_dbl_tick" );
++            if (msg == WM_LBUTTONDBLCLK &&
++                SetPropW( icon->window, L"__wine_kakao_dbl_owner", icon->owner ))
++            {
++                SetPropW( icon->window, L"__wine_kakao_dbl_tick", ULongToHandle( GetTickCount() ) );
++                TRACE( "tray double click %p owner %p\n", icon->window, icon->owner );
++            }
++        }
++    }
++
+     TRACE( "relaying 0x%x\n", msg );
+     if (!SendNotifyMessageW( icon->owner, icon->callback_message, wp, lp ) &&
+         (GetLastError() == ERROR_INVALID_WINDOW_HANDLE))

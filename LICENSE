@@ -1,0 +1,13 @@
+KakaoTalk Wine licensing
+
+Independently authored installation, management, build and test tools and
+documentation are licensed under MIT. See updater/LICENSES/MIT.txt.
+
+The Wine changes in updater/patches/ and modifications to Wine applied
+by the build scripts are LGPL-2.1-or-later. See updater/COPYING.LIB.
+Wine copyright (c) 1993-2026 the Wine project authors. Retain all upstream
+copyright, license and warranty notices, including third-party notices.
+The two licenses apply to different components.
+
+This project does not grant rights to the KakaoTalk application, logos,
+fonts, or other third-party materials.

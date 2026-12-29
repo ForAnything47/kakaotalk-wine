@@ -1,0 +1,148 @@
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -459,6 +459,23 @@
+ }
+ 
+ 
++static BOOL is_kakao_tray_menu( HWND hwnd )
++{
++    static const WCHAR expected[] = u"TrayContextMenuMessageWindow";
++    WCHAR buffer[64];
++    UNICODE_STRING name = {0, sizeof(buffer), buffer};
++    const char *opt;
++    HWND owner;
++    int len;
++
++    if (!managed_mode || is_virtual_desktop() || NtUserGetClassLongW( hwnd, GCW_ATOM ) != 32768) return FALSE;
++    if (!(opt = getenv( "WINE_KWIN_TRAY_MENU" )) || strcmp( opt, "1" )) return FALSE;
++    owner = NtUserGetWindowRelative( hwnd, GW_OWNER );
++    if (!owner || NtUserGetWindowThread( owner, NULL ) != GetCurrentThreadId()) return FALSE;
++    len = NtUserGetClassName( owner, FALSE, &name );
++    return len == ARRAY_SIZE(expected) - 1 && !memcmp( buffer, expected, sizeof(expected) - sizeof(WCHAR) );
++}
++
+ /***********************************************************************
+  *		is_window_managed
+  *
+@@ -1148,7 +1165,9 @@
+      * only normal windows, and doesn't handle correctly TRANSIENT_FOR hint for
+      * dialogs owned by fullscreen windows.
+      */
+-    if (((style & WS_POPUP) || (ex_style & WS_EX_DLGMODALFRAME)) && owner)
++    if (data->tray_menu)
++        window_set_net_wm_window_type( data, XATOM__NET_WM_WINDOW_TYPE_POPUP_MENU );
++    else if (((style & WS_POPUP) || (ex_style & WS_EX_DLGMODALFRAME)) && owner)
+         window_set_net_wm_window_type( data, XATOM__NET_WM_WINDOW_TYPE_DIALOG );
+     else
+         window_set_net_wm_window_type( data, XATOM__NET_WM_WINDOW_TYPE_NORMAL );
+@@ -1156,7 +1175,7 @@
+     if ((wm_hints = XAllocWMHints()))
+     {
+         wm_hints->flags = InputHint | StateHint | WindowGroupHint;
+-        wm_hints->input = !use_take_focus && !(style & WS_DISABLED);
++        wm_hints->input = (data->tray_menu || !use_take_focus) && !(style & WS_DISABLED);
+         wm_hints->initial_state = (style & WS_MINIMIZE) ? IconicState : NormalState;
+         wm_hints->window_group = group_leader;
+         if (data->icon_pixmap)
+@@ -1555,7 +1574,7 @@
+         new_state |= (1 << NET_WM_STATE_ABOVE);
+     if (!data->add_taskbar)
+     {
+-        if (data->skip_taskbar || (ex_style & WS_EX_NOACTIVATE)
++        if (data->tray_menu || data->skip_taskbar || (ex_style & WS_EX_NOACTIVATE)
+             || (ex_style & WS_EX_TOOLWINDOW && !(ex_style & WS_EX_APPWINDOW)))
+             new_state |= (1 << NET_WM_STATE_SKIP_TASKBAR) | (1 << NET_WM_STATE_SKIP_PAGER) | (1 << KDE_NET_WM_STATE_SKIP_SWITCHER);
+         else if (!(ex_style & WS_EX_APPWINDOW) && NtUserGetWindowRelative( data->hwnd, GW_OWNER ))
+@@ -1685,7 +1704,25 @@
+     case MAKELONG(WithdrawnState, NormalState):
+     case MAKELONG(IconicState, NormalState):
+         if (data->embedded) set_xembed_flags( data, XEMBED_MAPPED );
+-        else XMapWindow( data->display, data->whole_window );
++        else
++        {
++            XMapWindow( data->display, data->whole_window );
++            if (data->tray_menu && old_state == WithdrawnState)
++            {
++                struct x11drv_thread_data *thread = x11drv_thread_data();
++                XEvent e = {0};
++                e.xclient.type = ClientMessage;
++                e.xclient.window = data->whole_window;
++                e.xclient.message_type = x11drv_atom(_NET_ACTIVE_WINDOW);
++                e.xclient.format = 32;
++                e.xclient.data.l[0] = 2; /* match set_net_active_window() */
++                /* Ignore stale desktop notifications between mapping and activation. */
++                thread->pending_state.net_active_window = data->whole_window;
++                thread->net_active_window_serial = NextRequest( data->display );
++                XSendEvent( data->display, root_window, False, SubstructureRedirectMask | SubstructureNotifyMask, &e );
++                TRACE( "managed tray menu %p/%lx mapped\n", data->hwnd, data->whole_window );
++            }
++        }
+         break;
+     case MAKELONG(NormalState, WithdrawnState):
+     case MAKELONG(IconicState, WithdrawnState):
+@@ -2564,7 +2601,8 @@
+     if (data->vis.visualid != default_visual.visualid)
+         data->whole_colormap = XCreateColormap( data->display, root_window, data->vis.visual, AllocNone );
+ 
+-    data->managed = is_window_managed( data->hwnd, SWP_NOACTIVATE, FALSE );
++    data->tray_menu = is_kakao_tray_menu( data->hwnd );
++    data->managed = data->tray_menu || is_window_managed( data->hwnd, SWP_NOACTIVATE, FALSE );
+     mask = get_window_attributes( data, &attr ) | CWOverrideRedirect;
+     if (data->qt_popup_alpha)
+     {
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -824,6 +824,25 @@
+     /* ignore wm specific NotifyUngrab / NotifyGrab events w.r.t focus */
+     if (event->mode == NotifyGrab || event->mode == NotifyUngrab) return FALSE;
+ 
++    if (event->mode == NotifyNormal && event->detail != NotifyInferior)
++    {
++        struct x11drv_win_data *data = get_win_data( hwnd );
++        BOOL tray = data && data->tray_menu;
++        GUITHREADINFO info = { .cbSize = sizeof(info) };
++
++        if (data) release_win_data( data );
++        /* Wine may have already updated its foreground before this FocusOut. */
++        if (tray && NtUserGetGUIThreadInfo( GetCurrentThreadId(), &info ) &&
++            info.hwndCapture == hwnd && info.hwndMenuOwner == hwnd && (info.flags & GUI_INMENUMODE))
++        {
++            TRACE( "managed tray menu %p lost focus\n", hwnd );
++            /* Do not reactivate the main window when the foreground popup is destroyed. */
++            if (hwnd == foreground && !is_current_process_focused() && hwnd == NtUserGetForegroundWindow())
++                NtUserSetForegroundWindowInternal( NtUserGetDesktopWindow() );
++            NtUserPostMessage( hwnd, WM_CANCELMODE, 0, 0 );
++            return TRUE;
++        }
++    }
+     focus_out( event->display, hwnd );
+     return TRUE;
+ }
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -555,6 +555,7 @@
+     XATOM__NET_WM_WINDOW_TYPE_DIALOG,
+     XATOM__NET_WM_WINDOW_TYPE_NORMAL,
+     XATOM__NET_WM_WINDOW_TYPE_UTILITY,
++    XATOM__NET_WM_WINDOW_TYPE_POPUP_MENU,
+     XATOM__NET_WORKAREA,
+     XATOM__GTK_WORKAREAS_D0,
+     XATOM__XEMBED,
+@@ -684,6 +685,7 @@
+     struct window_rects rects;  /* window rects in monitor DPI, relative to parent client area */
+     struct host_window *parent; /* the host window parent, frame or embedder, NULL if root_window */
+     XIC         xic;            /* X input context */
++    UINT        tray_menu : 1; /* managed KakaoTalk tray popup */
+     UINT        managed : 1;    /* is window managed? */
+     UINT        embedded : 1;   /* is window an XEMBED client? */
+     UINT        shaped : 1;     /* is window using a custom region shape? */
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -156,6 +156,7 @@
+     "_NET_WM_WINDOW_TYPE_DIALOG",
+     "_NET_WM_WINDOW_TYPE_NORMAL",
+     "_NET_WM_WINDOW_TYPE_UTILITY",
++    "_NET_WM_WINDOW_TYPE_POPUP_MENU",
+     "_NET_WORKAREA",
+     "_GTK_WORKAREAS_D0",
+     "_XEMBED",

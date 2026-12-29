@@ -1,0 +1,35 @@
+name: 동작 문제
+description: 설치, 실행, 업데이트, 원복 또는 화면 동작의 문제를 보고합니다.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이슈는 공개됩니다. 대화, 연락처, QR, 계정, 홈 경로, 전체 로그, 덤프, 스크린샷 및 prefix를 첨부하지 마세요.
+        민감한 문제는 SECURITY.md를 먼저 참고하세요.
+  - type: input
+    id: environment
+    attributes:
+      label: 배포판, 데스크톱 버전, Wayland 또는 X11
+      placeholder: Kubuntu 24.04.5, Plasma 5.27, Wayland
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 카카오톡 버전, Wine 버전, 러너 리비전과 설치 방식
+      description: status 출력에서 버전과 리비전만 옮겨 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 재현 순서와 발생 빈도
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 기대한 동작과 실제 동작
+      description: 실사용 또는 가상 환경 여부를 포함해 주세요.
+    validations:
+      required: true

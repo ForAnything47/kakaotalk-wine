@@ -1,0 +1,594 @@
+--- a/dlls/dwrite/dwrite_private.h
++++ b/dlls/dwrite/dwrite_private.h
+@@ -200,7 +200,7 @@
+ {
+     FONT_IS_SYMBOL                = 0x00000001,
+     FONT_IS_MONOSPACED            = 0x00000002,
+-    FONT_IS_COLORED               = 0x00000004, /* CPAL/COLR support */
++    FONT_IS_COLORED               = 0x00000004, /* CPAL/COLR or enabled CBDT PNG support */
+     FONTFACE_KERNING_PAIRS        = 0x00000008,
+     FONTFACE_NO_KERNING_PAIRS     = 0x00000010,
+     FONTFACE_VERTICAL_VARIANTS    = 0x00000020,
+@@ -535,6 +535,9 @@
+ extern unsigned int opentype_get_cpal_paletteentrycount(const struct dwrite_fonttable *table);
+ extern HRESULT opentype_get_cpal_entries(const struct dwrite_fonttable *table, unsigned int palette,
+         unsigned int first_entry_index, unsigned int entry_count, DWRITE_COLOR_F *entries);
++extern BOOL opentype_get_png(IDWriteFontFace5 *face, UINT16 glyph, UINT32 ppem,
++        DWRITE_GLYPH_IMAGE_DATA *data, void **context);
++extern BOOL opentype_get_bitmap_metrics(struct dwrite_fontface *fontface, UINT16 glyph, DWRITE_GLYPH_METRICS *m);
+ extern UINT32 opentype_get_glyph_image_formats(IDWriteFontFace5 *fontface);
+ extern DWRITE_CONTAINER_TYPE opentype_analyze_container_type(void const *, UINT32);
+ extern HRESULT opentype_get_kerning_pairs(struct dwrite_fontface *fontface, unsigned int count,
+@@ -853,6 +856,7 @@
+ 
+ struct font_data_context;
+ extern HMODULE dwrite_module;
++extern BOOL dwrite_cbdt_png;
+ 
+ extern void dwrite_fontface_get_glyph_bbox(IDWriteFontFace *fontface, struct dwrite_glyphbitmap *bitmap);
+ 
+--- a/dlls/dwrite/main.c
++++ b/dlls/dwrite/main.c
+@@ -36,14 +36,19 @@
+ WINE_DEFAULT_DEBUG_CHANNEL(dwrite);
+ 
+ HMODULE dwrite_module = 0;
++BOOL dwrite_cbdt_png;
+ static IDWriteFactory7 *shared_factory;
+ static void release_shared_factory(IDWriteFactory7 *factory);
+ 
+ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD reason, LPVOID reserved)
+ {
++    WCHAR option[2];
++
+     switch (reason)
+     {
+     case DLL_PROCESS_ATTACH:
++        dwrite_cbdt_png = GetEnvironmentVariableW(L"WINE_DWRITE_CBDT_PNG", option, ARRAY_SIZE(option)) == 1 &&
++                option[0] == '1';
+         dwrite_module = hinstDLL;
+         DisableThreadLibraryCalls( hinstDLL );
+         if (!__wine_init_unix_call())
+--- a/dlls/dwrite/font.c
++++ b/dlls/dwrite/font.c
+@@ -123,6 +123,12 @@
+     return entry;
+ }
+ 
++static BOOL fontface_is_png_bitmap(const struct dwrite_fontface *face)
++{
++    return dwrite_cbdt_png && face->glyph_image_formats == DWRITE_GLYPH_IMAGE_FORMATS_PNG &&
++            (face->flags & FONT_IS_COLORED);
++}
++
+ static int fontface_get_glyph_advance(struct dwrite_fontface *fontface, float fontsize, unsigned short glyph,
+         unsigned short mode, BOOL *has_contours)
+ {
+@@ -133,6 +139,15 @@
+ 
+     *has_contours = FALSE;
+ 
++    if (fontface_is_png_bitmap(fontface))
++    {
++        DWRITE_GLYPH_METRICS metrics;
++
++        if (FAILED(IDWriteFontFace5_GetDesignGlyphMetrics(&fontface->IDWriteFontFace5_iface,
++                &glyph, 1, &metrics, FALSE))) return 0;
++        return (int)floorf(0.5f + metrics.advanceWidth * fontsize / fontface->metrics.designUnitsPerEm);
++    }
++
+     if (!(entry = fontface_get_cache_entry(fontface, 0, &key)))
+         return 0;
+ 
+@@ -145,7 +160,7 @@
+         params.advance = &entry->advance;
+         params.has_contours = &value;
+ 
+-        UNIX_CALL(get_glyph_advance, &params);
++        if (UNIX_CALL(get_glyph_advance, &params)) return 0;
+ 
+         entry->has_contours = !!value;
+         entry->has_advance = 1;
+@@ -1027,7 +1042,13 @@
+         if (get_cached_glyph_metrics(fontface, glyphs[i], &metrics) != S_OK)
+         {
+             params.glyph = glyphs[i];
+-            UNIX_CALL(get_design_glyph_metrics, &params);
++            memset(&metrics, 0, sizeof(metrics));
++            if (fontface_is_png_bitmap(fontface) ? !opentype_get_bitmap_metrics(fontface, glyphs[i], &metrics)
++                    : UNIX_CALL(get_design_glyph_metrics, &params) != 0)
++            {
++                hr = E_FAIL;
++                break;
++            }
+             if (FAILED(hr = set_cached_glyph_metrics(fontface, glyphs[i], &metrics))) break;
+         }
+         ret[i] = metrics;
+@@ -1903,9 +1924,19 @@
+ static HRESULT WINAPI dwritefontface4_GetGlyphImageFormats_1(IDWriteFontFace5 *iface, UINT16 glyph,
+     UINT32 ppem_first, UINT32 ppem_last, DWRITE_GLYPH_IMAGE_FORMATS *formats)
+ {
+-    FIXME("%p, %u, %u, %u, %p: stub\n", iface, glyph, ppem_first, ppem_last, formats);
+-
+-    return E_NOTIMPL;
++    struct dwrite_fontface *face = impl_from_IDWriteFontFace5(iface);
++    DWRITE_GLYPH_IMAGE_DATA data;
++    void *context;
++
++    if (!formats || ppem_first > ppem_last) return E_INVALIDARG;
++    *formats = DWRITE_GLYPH_IMAGE_FORMATS_NONE;
++    if (!fontface_is_png_bitmap(face)) return E_NOTIMPL;
++    if (opentype_get_png(iface, glyph, ppem_first, &data, &context))
++    {
++        *formats = DWRITE_GLYPH_IMAGE_FORMATS_PNG;
++        IDWriteFontFace5_ReleaseFontTable(iface, context);
++    }
++    return S_OK;
+ }
+ 
+ static DWRITE_GLYPH_IMAGE_FORMATS WINAPI dwritefontface4_GetGlyphImageFormats(IDWriteFontFace5 *iface)
+@@ -1920,14 +1951,20 @@
+ static HRESULT WINAPI dwritefontface4_GetGlyphImageData(IDWriteFontFace5 *iface, UINT16 glyph,
+     UINT32 ppem, DWRITE_GLYPH_IMAGE_FORMATS format, DWRITE_GLYPH_IMAGE_DATA *data, void **context)
+ {
+-    FIXME("%p, %u, %u, %d, %p, %p: stub\n", iface, glyph, ppem, format, data, context);
++    TRACE("%p, %u, %u, %d, %p, %p.\n", iface, glyph, ppem, format, data, context);
+ 
+-    return E_NOTIMPL;
++    if (!data || !context) return E_INVALIDARG;
++    memset(data, 0, sizeof(*data));
++    *context = NULL;
++    if (format != DWRITE_GLYPH_IMAGE_FORMATS_PNG ||
++            !fontface_is_png_bitmap(impl_from_IDWriteFontFace5(iface))) return E_NOTIMPL;
++    opentype_get_png(iface, glyph, ppem, data, context);
++    return S_OK;
+ }
+ 
+ static void WINAPI dwritefontface4_ReleaseGlyphImageData(IDWriteFontFace5 *iface, void *context)
+ {
+-    FIXME("%p, %p: stub\n", iface, context);
++    IDWriteFontFace5_ReleaseFontTable(iface, context);
+ }
+ 
+ static UINT32 WINAPI dwritefontface5_GetFontAxisValueCount(IDWriteFontFace5 *iface)
+@@ -6385,6 +6422,16 @@
+     *has_run = FALSE;
+ 
+     glyphenum->colorrun.glyphRun.glyphCount = 0;
++    if (glyphenum->colorrun.glyphImageFormat == DWRITE_GLYPH_IMAGE_FORMATS_PNG)
++    {
++        if (!glyphenum->current_layer)
++        {
++            glyphenum->current_layer = 1;
++            glyphenum->colorrun.glyphRun.glyphCount = glyphenum->run.glyphCount;
++            *has_run = TRUE;
++        }
++        return S_OK;
++    }
+     while (glyphenum->current_layer < glyphenum->max_layer_num)
+     {
+         if (colorglyphenum_build_color_run(glyphenum))
+@@ -6466,7 +6513,7 @@
+ {
+     struct dwrite_colorglyphenum *colorglyphenum;
+     struct dwrite_allocator a = { 0 };
+-    BOOL colorfont, has_colored_glyph;
++    BOOL colorfont, has_colored_glyph, bitmap;
+     struct dwrite_fontface *fontface;
+     unsigned int i;
+ 
+@@ -6474,9 +6521,10 @@
+ 
+     fontface = unsafe_impl_from_IDWriteFontFace(run->fontFace);
+ 
++    bitmap = (formats & DWRITE_GLYPH_IMAGE_FORMATS_PNG) && fontface_is_png_bitmap(fontface);
+     colorfont = IDWriteFontFace5_IsColorFont(&fontface->IDWriteFontFace5_iface) &&
+             IDWriteFontFace5_GetColorPaletteCount(&fontface->IDWriteFontFace5_iface) > palette;
+-    if (!colorfont)
++    if (!bitmap && !colorfont)
+         return DWRITE_E_NOCOLOR;
+ 
+     if (!(formats & (DWRITE_GLYPH_IMAGE_FORMATS_COLR |
+@@ -6489,7 +6537,8 @@
+         return DWRITE_E_NOCOLOR;
+     }
+ 
+-    if (formats & ~(DWRITE_GLYPH_IMAGE_FORMATS_TRUETYPE | DWRITE_GLYPH_IMAGE_FORMATS_CFF | DWRITE_GLYPH_IMAGE_FORMATS_COLR))
++    if (!bitmap && (formats & ~(DWRITE_GLYPH_IMAGE_FORMATS_TRUETYPE | DWRITE_GLYPH_IMAGE_FORMATS_CFF |
++            DWRITE_GLYPH_IMAGE_FORMATS_COLR)))
+     {
+         FIXME("Unimplemented formats requested %#x.\n", formats);
+         return E_NOTIMPL;
+@@ -6508,42 +6557,66 @@
+     colorglyphenum->run.glyphAdvances = NULL;
+     colorglyphenum->run.glyphOffsets = NULL;
+     colorglyphenum->palette = palette;
+-    colorglyphenum->colr.exists = TRUE;
+-    get_fontface_table(&fontface->IDWriteFontFace5_iface, MS_COLR_TAG, &colorglyphenum->colr);
+-
+-    if (!(colorglyphenum->glyphs = dwrite_calloc(&a, run->glyphCount, sizeof(*colorglyphenum->glyphs))))
++    if (bitmap)
+     {
+-        colorglyphenum_destroy(colorglyphenum);
+-        return E_OUTOFMEMORY;
+-    }
++        DWRITE_GLYPH_IMAGE_DATA data;
++        void *context;
+ 
+-    has_colored_glyph = FALSE;
+-    colorglyphenum->has_regular_glyphs = FALSE;
+-    for (i = 0; i < run->glyphCount; i++) {
+-        if (opentype_get_colr_glyph(&colorglyphenum->colr, run->glyphIndices[i], colorglyphenum->glyphs + i) == S_OK) {
+-            colorglyphenum->max_layer_num = max(colorglyphenum->max_layer_num, colorglyphenum->glyphs[i].num_layers);
+-            has_colored_glyph = TRUE;
+-        }
+-        if (colorglyphenum->glyphs[i].num_layers == 0)
+-            colorglyphenum->has_regular_glyphs = TRUE;
++        for (i = 0; i < run->glyphCount; ++i)
++        {
++            if (opentype_get_png(colorglyphenum->fontface, run->glyphIndices[i], 0, &data, &context))
++            {
++                IDWriteFontFace5_ReleaseFontTable(colorglyphenum->fontface, context);
++                break;
++            }
++        }
++        if (i == run->glyphCount)
++        {
++            colorglyphenum_destroy(colorglyphenum);
++            return DWRITE_E_NOCOLOR;
++        }
+     }
+-
+-    /* It's acceptable to have a subset of glyphs mapped to color layers, for regular runs client
+-       is supposed to proceed normally, as if the font had no color info at all. */
+-    if (!has_colored_glyph)
++    else
+     {
+-        colorglyphenum_destroy(colorglyphenum);
+-        return DWRITE_E_NOCOLOR;
++        colorglyphenum->colr.exists = TRUE;
++        get_fontface_table(&fontface->IDWriteFontFace5_iface, MS_COLR_TAG, &colorglyphenum->colr);
++
++        if (!(colorglyphenum->glyphs = dwrite_calloc(&a, run->glyphCount, sizeof(*colorglyphenum->glyphs))))
++        {
++            colorglyphenum_destroy(colorglyphenum);
++            return E_OUTOFMEMORY;
++        }
++
++        has_colored_glyph = FALSE;
++        colorglyphenum->has_regular_glyphs = FALSE;
++        for (i = 0; i < run->glyphCount; i++) {
++            if (opentype_get_colr_glyph(&colorglyphenum->colr, run->glyphIndices[i], colorglyphenum->glyphs + i) == S_OK) {
++                colorglyphenum->max_layer_num = max(colorglyphenum->max_layer_num, colorglyphenum->glyphs[i].num_layers);
++                has_colored_glyph = TRUE;
++            }
++            if (colorglyphenum->glyphs[i].num_layers == 0)
++                colorglyphenum->has_regular_glyphs = TRUE;
++        }
++
++        /* It's acceptable to have a subset of glyphs mapped to color layers, for regular runs client
++           is supposed to proceed normally, as if the font had no color info at all. */
++        if (!has_colored_glyph)
++        {
++            colorglyphenum_destroy(colorglyphenum);
++            return DWRITE_E_NOCOLOR;
++        }
+     }
+ 
+     colorglyphenum->advances = dwrite_calloc(&a, run->glyphCount, sizeof(*colorglyphenum->advances));
+-    colorglyphenum->color_advances = dwrite_calloc(&a, run->glyphCount, sizeof(*colorglyphenum->color_advances));
++    if (!bitmap)
++        colorglyphenum->color_advances = dwrite_calloc(&a, run->glyphCount, sizeof(*colorglyphenum->color_advances));
+     colorglyphenum->glyphindices = dwrite_calloc(&a, run->glyphCount, sizeof(*colorglyphenum->glyphindices));
+ 
+     if (run->glyphOffsets)
+     {
+         colorglyphenum->offsets = dwrite_calloc(&a, run->glyphCount, sizeof(*colorglyphenum->offsets));
+-        colorglyphenum->color_offsets = dwrite_calloc(&a, run->glyphCount, sizeof(*colorglyphenum->color_offsets));
++        if (!bitmap)
++            colorglyphenum->color_offsets = dwrite_calloc(&a, run->glyphCount, sizeof(*colorglyphenum->color_offsets));
+         if (colorglyphenum->offsets)
+             memcpy(colorglyphenum->offsets, run->glyphOffsets, run->glyphCount * sizeof(*run->glyphOffsets));
+     }
+@@ -6572,6 +6645,21 @@
+                     run->fontEmSize, 1.0f, transform, run->glyphIndices[i], run->isSideways);
+     }
+ 
++    if (bitmap)
++    {
++        DWRITE_COLOR_GLYPH_RUN1 *layer = &colorglyphenum->colorrun;
++
++        memcpy(colorglyphenum->glyphindices, run->glyphIndices, run->glyphCount * sizeof(*run->glyphIndices));
++        layer->glyphRun.glyphAdvances = colorglyphenum->advances;
++        layer->glyphRun.glyphOffsets = colorglyphenum->offsets;
++        layer->glyphRun.isSideways = run->isSideways;
++        layer->glyphRun.bidiLevel = run->bidiLevel;
++        layer->glyphImageFormat = DWRITE_GLYPH_IMAGE_FORMATS_PNG;
++        layer->paletteIndex = 0xffff;
++        layer->baselineOriginX = origin.x;
++        layer->baselineOriginY = origin.y;
++    }
++
+     *ret = &colorglyphenum->IDWriteColorGlyphRunEnumerator1_iface;
+ 
+     return S_OK;
+--- a/dlls/dwrite/freetype.c
++++ b/dlls/dwrite/freetype.c
+@@ -212,7 +212,12 @@
+     if (!(size = freetype_set_face_size(face, params->upem)))
+         return STATUS_UNSUCCESSFUL;
+ 
+-    if (!pFT_Load_Glyph(face, params->glyph, FT_LOAD_NO_SCALE))
++    if (pFT_Load_Glyph(face, params->glyph, FT_LOAD_NO_SCALE))
++    {
++        pFT_Done_Size(size);
++        return STATUS_UNSUCCESSFUL;
++    }
++
+     {
+         FT_Glyph_Metrics *metrics = &face->glyph->metrics;
+ 
+--- a/dlls/dwrite/opentype.c
++++ b/dlls/dwrite/opentype.c
+@@ -42,6 +42,10 @@
+ #define MS_SVG__TAG DWRITE_MAKE_OPENTYPE_TAG('S','V','G',' ')
+ #define MS_SBIX_TAG DWRITE_MAKE_OPENTYPE_TAG('s','b','i','x')
+ #define MS_MAXP_TAG DWRITE_MAKE_OPENTYPE_TAG('m','a','x','p')
++#define MS_CBDT_TAG DWRITE_MAKE_OPENTYPE_TAG('C','B','D','T')
++#define MS_HMTX_TAG DWRITE_MAKE_OPENTYPE_TAG('h','m','t','x')
++#define MS_VHEA_TAG DWRITE_MAKE_OPENTYPE_TAG('v','h','e','a')
++#define MS_VMTX_TAG DWRITE_MAKE_OPENTYPE_TAG('v','m','t','x')
+ #define MS_CBLC_TAG DWRITE_MAKE_OPENTYPE_TAG('C','B','L','C')
+ #define MS_CMAP_TAG DWRITE_MAKE_OPENTYPE_TAG('c','m','a','p')
+ #define MS_META_TAG DWRITE_MAKE_OPENTYPE_TAG('m','e','t','a')
+@@ -2122,9 +2126,11 @@
+         IDWriteFontFileStream_ReleaseFileFragment(stream_desc->stream, hhea.context);
+ }
+ 
++static BOOL cblc_has_png(const struct dwrite_fonttable *table);
++
+ void opentype_get_font_properties(const struct file_stream_desc *stream_desc, struct dwrite_font_props *props)
+ {
+-    struct dwrite_fonttable os2, head, post, colr, cpal;
++    struct dwrite_fonttable os2, head, post, colr, cpal, cblc, cbdt;
+     BOOL is_symbol, is_monospaced;
+ 
+     opentype_get_font_table(stream_desc, MS_OS2_TAG, &os2);
+@@ -2245,6 +2251,25 @@
+     if (is_monospaced)
+         props->flags |= FONT_IS_MONOSPACED;
+ 
++    if (dwrite_cbdt_png)
++    {
++        /* Embedded color bitmaps have no CPAL palette. */
++        opentype_get_font_table(stream_desc, MS_CBLC_TAG, &cblc);
++        if (cblc.data)
++        {
++            if (cblc_has_png(&cblc))
++            {
++                opentype_get_font_table(stream_desc, MS_CBDT_TAG, &cbdt);
++                if (cbdt.data)
++                {
++                    props->flags |= FONT_IS_COLORED;
++                    IDWriteFontFileStream_ReleaseFileFragment(stream_desc->stream, cbdt.context);
++                }
++            }
++            IDWriteFontFileStream_ReleaseFileFragment(stream_desc->stream, cblc.context);
++        }
++    }
++
+     /* FONT_IS_COLORED */
+     opentype_get_font_table(stream_desc, MS_COLR_TAG, &colr);
+     if (colr.data)
+@@ -3192,43 +3217,191 @@
+     return ret;
+ }
+ 
+-static unsigned int opentype_get_cblc_formats(IDWriteFontFace5 *fontface)
++/* CBDT stores compressed PNG data even for 32-bit strikes. Inspect the
++ * index subtable's image format rather than inferring it from bit depth.
++ * Use table-relative bounds throughout, including for the two offsets
++ * relative to the start of the strike and the image data block. */
++static BOOL cblc_png_record(const struct dwrite_fonttable *cblc, const struct cblc_bitmapsize_table *size,
++        unsigned int glyph, unsigned int *offset, unsigned int *length, unsigned int *metrics_size)
++{
++    unsigned int base = GET_BE_DWORD(size->indexSubTableArrayOffset);
++    unsigned int span = GET_BE_DWORD(size->indexTablesSize);
++    unsigned int count = GET_BE_DWORD(size->numberofIndexSubTables);
++    unsigned int i;
++
++    if (!size->ppemY || size->ppemX != size->ppemY || count > span / 8 ||
++            !table_read_ensure(cblc, base, span)) return FALSE;
++
++    for (i = 0; i < count; ++i)
++    {
++        unsigned int entry = base + 8 * i, first = table_read_be_word(cblc, entry);
++        unsigned int last = table_read_be_word(cblc, entry + 2);
++        unsigned int sub = table_read_be_dword(cblc, entry + 4);
++        unsigned int index, format, width, block, start, end, pos;
++
++        if (first > last || (offset && (glyph < first || glyph > last))) continue;
++        if (sub < count * 8 || sub > span - 8) continue;
++        index = table_read_be_word(cblc, base + sub);
++        format = table_read_be_word(cblc, base + sub + 2);
++        if ((index != 1 && index != 3) || (format != 17 && format != 18)) continue;
++        width = index == 1 ? 4 : 2;
++        if (last - first + 2 > (span - sub - 8) / width) continue;
++        if (!offset) return TRUE;
++
++        block = table_read_be_dword(cblc, base + sub + 4);
++        pos = base + sub + 8 + (glyph - first) * width;
++        start = width == 4 ? table_read_be_dword(cblc, pos) : table_read_be_word(cblc, pos);
++        end = width == 4 ? table_read_be_dword(cblc, pos + 4) : table_read_be_word(cblc, pos + 2);
++        if (end <= start || block > UINT_MAX - end) continue;
++        *offset = block + start;
++        *length = end - start;
++        *metrics_size = format == 17 ? 5 : 8;
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static const struct cblc_bitmapsize_table *cblc_get_sizes(const struct dwrite_fonttable *table, unsigned int *count)
+ {
+-    const unsigned int format_mask = DWRITE_GLYPH_IMAGE_FORMATS_PNG |
+-            DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8;
+-    const struct cblc_bitmapsize_table *sizes;
+-    struct dwrite_fonttable cblc = { 0 };
+-    unsigned int num_sizes, i, ret = 0;
+-    const struct cblc_header *header;
++    *count = table_read_be_dword(table, FIELD_OFFSET(struct cblc_header, num_sizes));
++    if (*count > table->size / sizeof(struct cblc_bitmapsize_table)) return NULL;
++    return table_read_ensure(table, sizeof(struct cblc_header), *count * sizeof(struct cblc_bitmapsize_table));
++}
+ 
+-    cblc.exists = TRUE;
+-    if (!get_fontface_table(fontface, MS_CBLC_TAG, &cblc))
+-        return 0;
++static BOOL cblc_has_png(const struct dwrite_fonttable *table)
++{
++    const struct cblc_bitmapsize_table *sizes;
++    unsigned int count, i;
+ 
+-    num_sizes = table_read_be_dword(&cblc, FIELD_OFFSET(struct cblc_header, num_sizes));
+-    sizes = table_read_ensure(&cblc, sizeof(*header), num_sizes * sizeof(*sizes));
++    if (!(sizes = cblc_get_sizes(table, &count))) return FALSE;
++    for (i = 0; i < count; ++i)
++        if (cblc_png_record(table, sizes + i, 0, NULL, NULL, NULL)) return TRUE;
++    return FALSE;
++}
+ 
+-    if (sizes)
++static unsigned int opentype_get_cblc_formats(IDWriteFontFace5 *fontface)
++{
++    const struct cblc_bitmapsize_table *sizes;
++    struct dwrite_fonttable cblc = { .exists = TRUE };
++    unsigned int count, i, ret = 0;
++    BOOL png;
++
++    if (!get_fontface_table(fontface, MS_CBLC_TAG, &cblc)) return 0;
++    png = dwrite_cbdt_png && opentype_has_font_table(fontface, MS_CBDT_TAG);
++    if ((sizes = cblc_get_sizes(&cblc, &count)))
+     {
+-        for (i = 0; i < num_sizes; ++i)
++        for (i = 0; i < count; ++i)
+         {
+             BYTE bpp = sizes[i].bit_depth;
+ 
+-            if ((ret & format_mask) == format_mask)
+-                break;
+-
+-            if (bpp == 1 || bpp == 2 || bpp == 4 || bpp == 8)
++            if (bpp == 1 || bpp == 2 || bpp == 4 || bpp == 8 ||
++                    (png && cblc_png_record(&cblc, sizes + i, 0, NULL, NULL, NULL)))
+                 ret |= DWRITE_GLYPH_IMAGE_FORMATS_PNG;
+             else if (bpp == 32)
+                 ret |= DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8;
+         }
+     }
+-
+     IDWriteFontFace5_ReleaseFontTable(fontface, cblc.context);
+-
+     return ret;
+ }
+ 
++/* On success the caller owns the CBDT fragment until ReleaseGlyphImageData. */
++BOOL opentype_get_png(IDWriteFontFace5 *face, UINT16 glyph, UINT32 ppem,
++        DWRITE_GLYPH_IMAGE_DATA *data, void **context)
++{
++    struct dwrite_fonttable cblc = { .exists = TRUE }, cbdt = { .exists = TRUE };
++    const struct cblc_bitmapsize_table *sizes;
++    unsigned int i, count, best = UINT_MAX;
++    BOOL found = FALSE;
++
++    if (!get_fontface_table(face, MS_CBLC_TAG, &cblc)) return FALSE;
++    if ((sizes = cblc_get_sizes(&cblc, &count)) && get_fontface_table(face, MS_CBDT_TAG, &cbdt))
++    {
++        for (i = 0; i < count; ++i)
++        {
++            unsigned int strike = sizes[i].ppemY, distance = strike > ppem ? strike - ppem : ppem - strike;
++            unsigned int pos, length, metrics, bytes, image;
++            const BYTE *p;
++
++            if (distance >= best || !cblc_png_record(&cblc, sizes + i, glyph, &pos, &length, &metrics))
++                continue;
++            if (length < metrics + 4 + 33 || !(p = table_read_ensure(&cbdt, pos, length))) continue;
++            bytes = table_read_be_dword(&cbdt, pos + metrics);
++            image = pos + metrics + 4;
++            if (!p[0] || !p[1] || bytes < 33 || bytes > length - metrics - 4 ||
++                    memcmp(cbdt.data + image, "\x89PNG\r\n\x1a\n", 8) ||
++                    table_read_be_dword(&cbdt, image + 16) != p[1] ||
++                    table_read_be_dword(&cbdt, image + 20) != p[0]) continue;
++
++            data->imageData = cbdt.data + image;
++            data->imageDataSize = bytes;
++            data->uniqueDataId = image;
++            data->pixelsPerEm = strike;
++            data->pixelSize.width = p[1];
++            data->pixelSize.height = p[0];
++            data->horizontalLeftOrigin.x = -(INT8)p[2];
++            data->horizontalLeftOrigin.y = (INT8)p[3];
++            data->horizontalRightOrigin = data->horizontalLeftOrigin;
++            data->horizontalRightOrigin.x += p[4];
++            data->verticalTopOrigin.x = metrics == 8 ? -(INT8)p[5] : p[1] / 2;
++            data->verticalTopOrigin.y = metrics == 8 ? (INT8)p[6] : 0;
++            data->verticalBottomOrigin = data->verticalTopOrigin;
++            data->verticalBottomOrigin.y += metrics == 8 ? p[7] : p[0];
++            best = distance;
++            found = TRUE;
++        }
++        if (found) *context = cbdt.context;
++        else IDWriteFontFace5_ReleaseFontTable(face, cbdt.context);
++    }
++    IDWriteFontFace5_ReleaseFontTable(face, cblc.context);
++    return found;
++}
++
++static unsigned int bitmap_advance(IDWriteFontFace5 *face, unsigned int header_tag, unsigned int metrics_tag,
++        UINT16 glyph, unsigned int fallback)
++{
++    struct dwrite_fonttable header = { .exists = TRUE }, metrics = { .exists = TRUE };
++    unsigned int count, offset;
++
++    if (!get_fontface_table(face, header_tag, &header)) return fallback;
++    count = table_read_be_word(&header, 34);
++    IDWriteFontFace5_ReleaseFontTable(face, header.context);
++    if (!count || !get_fontface_table(face, metrics_tag, &metrics)) return fallback;
++    offset = 4 * min(glyph, count - 1);
++    if (table_read_ensure(&metrics, offset, 4)) fallback = table_read_be_word(&metrics, offset);
++    IDWriteFontFace5_ReleaseFontTable(face, metrics.context);
++    return fallback;
++}
++
++/* The strike is in pixels. Keep the exact advance from hmtx, including
++ * spaces without an image, and convert only bitmap bounds to design units. */
++BOOL opentype_get_bitmap_metrics(struct dwrite_fontface *fontface, UINT16 glyph, DWRITE_GLYPH_METRICS *m)
++{
++    IDWriteFontFace5 *face = &fontface->IDWriteFontFace5_iface;
++    unsigned int em = fontface->metrics.designUnitsPerEm;
++    DWRITE_GLYPH_IMAGE_DATA data;
++    int width = 0, height = 0, top = 0;
++    void *context;
++
++    if (!em || glyph >= IDWriteFontFace5_GetGlyphCount(face)) return FALSE;
++    memset(m, 0, sizeof(*m));
++    m->verticalOriginY = fontface->typo_metrics.ascent;
++    if (opentype_get_png(face, glyph, em, &data, &context))
++    {
++        m->leftSideBearing = MulDiv(-data.horizontalLeftOrigin.x, em, data.pixelsPerEm);
++        top = MulDiv(data.horizontalLeftOrigin.y, em, data.pixelsPerEm);
++        width = MulDiv(data.pixelSize.width, em, data.pixelsPerEm);
++        height = MulDiv(data.pixelSize.height, em, data.pixelsPerEm);
++        IDWriteFontFace5_ReleaseFontTable(face, context);
++    }
++    m->advanceWidth = bitmap_advance(face, MS_HHEA_TAG, MS_HMTX_TAG, glyph, width);
++    m->advanceHeight = bitmap_advance(face, MS_VHEA_TAG, MS_VMTX_TAG, glyph, em);
++    m->rightSideBearing = m->advanceWidth - m->leftSideBearing - width;
++    m->topSideBearing = m->verticalOriginY - top;
++    m->bottomSideBearing = m->advanceHeight - m->topSideBearing - height;
++    return TRUE;
++}
++
+ UINT32 opentype_get_glyph_image_formats(IDWriteFontFace5 *fontface)
+ {
+     UINT32 ret = DWRITE_GLYPH_IMAGE_FORMATS_NONE;

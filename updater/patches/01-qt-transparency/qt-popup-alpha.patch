@@ -1,0 +1,162 @@
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1955,6 +1955,8 @@
+ static BOOL enable_direct_drawing( struct x11drv_win_data *data, BOOL layered )
+ {
+     if (layered) return FALSE;
++    /* Avoid an opaque GDI backing surface before the GL client is attached. */
++    if (data->qt_popup_alpha) return TRUE;
+     if (data->embedded) return TRUE; /* draw directly to the window */
+     if (data->whole_window == root_window) return TRUE; /* draw directly to the window */
+     if (data->client_window) return TRUE; /* draw directly to the window */
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -432,10 +432,17 @@
+ {
+     struct x11drv_client_surface *surface;
+     XVisualInfo visual = default_visual;
++    struct x11drv_win_data *data;
+     Colormap colormap;
+     RECT rect;
+ 
+     if (format && !visual_from_pixel_format( format, &visual )) return NULL;
++    if (format && (use_qt_tooltip_alpha || use_qt_notification_alpha) && (data = get_win_data( hwnd )))
++    {
++        /* The EGL client and its enclosing X window must both retain alpha. */
++        if (data->qt_popup_alpha) visual = data->vis;
++        release_win_data( data );
++    }
+ 
+     if (visual.visualid == default_visual.visualid) colormap = default_colormap;
+     else colormap = XCreateColormap( gdi_display, get_dummy_parent(), visual.visual, visual_class_alloc( visual.class ) );
+--- a/dlls/winex11.drv/opengl.c
++++ b/dlls/winex11.drv/opengl.c
+@@ -44,6 +44,8 @@
+ #include "winternl.h"
+ #include "wine/debug.h"
+ 
++BOOL use_qt_tooltip_alpha, use_qt_notification_alpha;
++
+ #ifdef SONAME_LIBGL
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wgl);
+@@ -567,6 +569,12 @@
+ 
+     if (opengl_funcs->egl_handle)
+     {
++        const char *option = getenv( "WINE_QT_TOOLTIP_ALPHA" );
++
++        /* Opt in only for the EGL backend. Do not change global pixel format enumeration. */
++        use_qt_tooltip_alpha = option && !strcmp( option, "1" ) && argb_visual.visualid && default_visual.depth == 24;
++        option = getenv( "WINE_QT_NOTIFICATION_ALPHA" );
++        use_qt_notification_alpha = option && !strcmp( option, "1" ) && argb_visual.visualid && default_visual.depth == 24;
+         TRACE( "Using EGL OpenGL backend\n" );
+         x11drv_driver_funcs = **driver_funcs;
+         x11drv_driver_funcs.p_init_egl_platform = x11drv_init_egl_platform;
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -410,6 +410,33 @@
+     return hwnd;
+ }
+ 
++/* Qt 6 embeds its version in the class. Never inspect window text. */
++static BOOL is_qt_gl_popup( HWND hwnd, DWORD ex_style )
++{
++    static const WCHAR tooltip[] = u"QWindowToolTipSaveBitsOwnDC";
++    static const WCHAR tool[] = u"QWindowToolSaveBitsOwnDC";
++    static const WCHAR window[] = u"QWindowOwnDCIcon";
++    static const WCHAR popup[] = u"QWindowPopupSaveBitsOwnDC";
++    WCHAR buffer[128];
++    UNICODE_STRING name = { .MaximumLength = sizeof(buffer), .Buffer = buffer };
++    DWORD style;
++    int i, len;
++
++    if (!use_qt_tooltip_alpha && !use_qt_notification_alpha) return FALSE;
++    len = NtUserGetClassName( hwnd, FALSE, &name );
++    if (len < 3 || buffer[0] != 'Q' || buffer[1] != 't' || buffer[2] != '6') return FALSE;
++    for (i = 3; i < len && buffer[i] >= '0' && buffer[i] <= '9'; i++) {}
++#define MATCH_QT_SUFFIX(s) (len - i == ARRAY_SIZE(s) - 1 && !memcmp(buffer + i, s, sizeof(s) - sizeof(WCHAR)))
++    if (MATCH_QT_SUFFIX(tooltip)) return use_qt_tooltip_alpha;
++    if (!use_qt_notification_alpha || !(ex_style & WS_EX_LAYERED)) return FALSE;
++    if (!(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return FALSE;
++    if (!(ex_style & WS_EX_TOPMOST) && !(ex_style & WS_EX_NOACTIVATE)) return FALSE;
++    style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
++    if (!(style & WS_POPUP) || (style & (WS_CHILD | WS_CAPTION | WS_THICKFRAME))) return FALSE;
++    return MATCH_QT_SUFFIX(tool) || MATCH_QT_SUFFIX(window) || MATCH_QT_SUFFIX(popup);
++#undef MATCH_QT_SUFFIX
++}
++
+ /***********************************************************************
+  *              alloc_win_data
+  */
+@@ -420,7 +447,9 @@
+     if ((data = calloc( 1, sizeof(*data) )))
+     {
+         data->display = display;
+-        data->vis = default_visual;
++        data->qt_popup_alpha = is_qt_gl_popup( hwnd, NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) );
++        data->use_alpha = data->qt_popup_alpha;
++        data->vis = data->qt_popup_alpha ? argb_visual : default_visual;
+         data->hwnd = hwnd;
+         data->user_time = -1;
+         pthread_mutex_lock( &win_data_mutex );
+@@ -2464,6 +2493,11 @@
+ 
+     data->managed = is_window_managed( data->hwnd, SWP_NOACTIVATE, FALSE );
+     mask = get_window_attributes( data, &attr ) | CWOverrideRedirect;
++    if (data->qt_popup_alpha)
++    {
++        attr.background_pixel = 0; /* Transparent until Qt submits its first frame. */
++        mask |= CWBackPixel;
++    }
+     attr.override_redirect = !data->managed;
+ 
+     if (!(cx = data->rects.visible.right - data->rects.visible.left)) cx = 1;
+@@ -2635,10 +2669,19 @@
+ 
+     if (offset == GWL_EXSTYLE)
+     {
++        /* Qt normally adds WS_EX_LAYERED after creation. Switch before
++         * the first map, without replacing an existing EGL client. */
++        if (use_qt_notification_alpha && !data->qt_popup_alpha && !data->client_window &&
++            (style->styleNew & WS_EX_LAYERED) && !(NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_VISIBLE) &&
++            is_qt_gl_popup( hwnd, style->styleNew ))
++        {
++            data->qt_popup_alpha = TRUE;
++            set_window_visual( data, &argb_visual, TRUE );
++        }
+         if (changed & WS_EX_LAYERED) /* changing WS_EX_LAYERED resets attributes */
+         {
+             data->layered = FALSE;
+-            set_window_visual( data, &default_visual, FALSE );
++            if (!data->qt_popup_alpha) set_window_visual( data, &default_visual, FALSE );
+             sync_window_opacity( data->display, data->whole_window, 0, 0 );
+         }
+         if (changed & WS_EX_TRANSPARENT) sync_window_style( data );
+@@ -3489,7 +3532,7 @@
+ 
+     if (data)
+     {
+-        set_window_visual( data, &default_visual, FALSE );
++        if (!data->qt_popup_alpha) set_window_visual( data, &default_visual, FALSE );
+ 
+         if (data->whole_window)
+         {
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -291,6 +291,7 @@
+ extern BOOL shape_layered_windows;
+ extern const struct gdi_dc_funcs *X11DRV_XRender_Init(void);
+ 
++extern BOOL use_qt_tooltip_alpha, use_qt_notification_alpha;
+ extern BOOL visual_from_pixel_format( int format, XVisualInfo *visual );
+ 
+ extern UINT X11DRV_OpenGLInit( UINT, const struct opengl_funcs *, const struct opengl_driver_funcs ** );
+@@ -688,6 +689,7 @@
+     UINT        shaped : 1;     /* is window using a custom region shape? */
+     UINT        layered : 1;    /* is window layered and with valid attributes? */
+     UINT        use_alpha : 1;  /* does window use an alpha channel? */
++    UINT        qt_popup_alpha : 1; /* keep the ARGB visual for this OpenGL popup */
+     UINT        skip_taskbar : 1; /* does window should be deleted from taskbar */
+     UINT        add_taskbar : 1; /* does window should be added to taskbar regardless of style */
+     UINT        is_fullscreen : 1; /* is the window visible rect fullscreen */

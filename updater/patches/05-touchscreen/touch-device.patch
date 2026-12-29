@@ -1,0 +1,26 @@
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -26,6 +26,7 @@
+ 
+ #include <pthread.h>
+ #include <assert.h>
++#include <stdlib.h>
+ 
+ #include "ntstatus.h"
+ #include "ntgdi_private.h"
+@@ -7295,6 +7296,15 @@
+     case SM_CXFOCUSBORDER:
+     case SM_CYFOCUSBORDER:
+         return 1;
++    case SM_DIGITIZER:
++    case SM_MAXIMUMTOUCHES:
++    {
++        /* Launcher checks for an enabled XI2 direct-touch device. Expose
++         * just the validated single contact, even on multitouch panels. */
++        const char *enabled = getenv( "WINE_KAKAO_DIRECT_TOUCH" );
++        if (!enabled || strcmp( enabled, "1" )) return 0;
++        return index == SM_DIGITIZER ? (NID_INTEGRATED_TOUCH | NID_READY) : 1;
++    }
+     case SM_TABLETPC:
+     case SM_MEDIACENTER:
+         return 0;

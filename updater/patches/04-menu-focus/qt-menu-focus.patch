@@ -1,0 +1,117 @@
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1139,6 +1139,38 @@
+     else XDeleteProperty( data->display, data->whole_window, x11drv_atom(_NET_WM_ICON) );
+ }
+ 
++/* Qt may name the popup only after creating it. Match the native class
++ * instead of a translated title. Leave the managed Win32 tray menu alone. */
++static BOOL is_kakao_noactivate_menu( struct x11drv_win_data *data, DWORD style, DWORD ex_style )
++{
++    static const WCHAR suffix[] = u"QWindowPopupSaveBitsOwnDC";
++    WCHAR buffer[96];
++    UNICODE_STRING name = { .MaximumLength = sizeof(buffer), .Buffer = buffer };
++    const char *opt;
++    int len, i;
++
++    if (data->tray_menu || !managed_mode || is_virtual_desktop()) return FALSE;
++    if (!(ex_style & WS_EX_NOACTIVATE) || (style & (WS_CHILD | WS_POPUP)) != WS_POPUP) return FALSE;
++    if (!process_name || strcmp( process_name, "kakaotalkui.exe" )) return FALSE;
++    if (!(opt = getenv( "WINE_QT_MENU_NOFOCUS" )) || strcmp( opt, "1" )) return FALSE;
++    len = NtUserGetClassName( data->hwnd, FALSE, &name );
++    if (len < 3 || buffer[0] != 'Q' || buffer[1] != 't' || buffer[2] != '6') return FALSE;
++    for (i = 3; i < len && buffer[i] >= '0' && buffer[i] <= '9'; ++i) {}
++    return len - i == ARRAY_SIZE(suffix) - 1 && !memcmp( buffer + i, suffix, sizeof(suffix) - sizeof(WCHAR) );
++}
++
++static void set_focus_protocols( Display *display, Window window, BOOL no_focus )
++{
++    Atom protocols[3];
++    int i = 0;
++
++    protocols[i++] = x11drv_atom(WM_DELETE_WINDOW);
++    protocols[i++] = x11drv_atom(_NET_WM_PING);
++    if (use_take_focus && !no_focus) protocols[i++] = x11drv_atom(WM_TAKE_FOCUS);
++    XChangeProperty( display, window, x11drv_atom(WM_PROTOCOLS),
++                     XA_ATOM, 32, PropModeReplace, (unsigned char *)protocols, i );
++}
++
+ /***********************************************************************
+  *              set_style_hints
+  */
+@@ -1148,6 +1180,16 @@
+     HWND owner = NtUserGetWindowRelative( data->hwnd, GW_OWNER );
+     Window owner_win = 0;
+     XWMHints *wm_hints;
++    BOOL no_focus = is_kakao_noactivate_menu( data, style, ex_style );
++
++    /* ICCCM No Input requires input=False AND no WM_TAKE_FOCUS.
++     * Refresh on style changes and before mapping a reused popup. */
++    if (no_focus != data->qt_menu_no_focus)
++    {
++        TRACE( "Qt menu no-focus %u for hwnd %p/%lx\n", no_focus, data->hwnd, data->whole_window );
++        set_focus_protocols( data->display, data->whole_window, no_focus );
++        data->qt_menu_no_focus = no_focus;
++    }
+ 
+     if (owner)
+     {
+@@ -1175,7 +1217,7 @@
+     if ((wm_hints = XAllocWMHints()))
+     {
+         wm_hints->flags = InputHint | StateHint | WindowGroupHint;
+-        wm_hints->input = (data->tray_menu || !use_take_focus) && !(style & WS_DISABLED);
++        wm_hints->input = !no_focus && (data->tray_menu || !use_take_focus) && !(style & WS_DISABLED);
+         wm_hints->initial_state = (style & WS_MINIMIZE) ? IconicState : NormalState;
+         wm_hints->window_group = group_leader;
+         if (data->icon_pixmap)
+@@ -1200,17 +1242,10 @@
+ static void set_initial_wm_hints( Display *display, Window window )
+ {
+     long i;
+-    Atom protocols[3];
+     Atom dndVersion = WINE_XDND_VERSION;
+     XClassHint *class_hints;
+ 
+-    /* wm protocols */
+-    i = 0;
+-    protocols[i++] = x11drv_atom(WM_DELETE_WINDOW);
+-    protocols[i++] = x11drv_atom(_NET_WM_PING);
+-    if (use_take_focus) protocols[i++] = x11drv_atom(WM_TAKE_FOCUS);
+-    XChangeProperty( display, window, x11drv_atom(WM_PROTOCOLS),
+-                     XA_ATOM, 32, PropModeReplace, (unsigned char *)protocols, i );
++    set_focus_protocols( display, window, FALSE );
+ 
+     /* class hints */
+     if ((class_hints = XAllocClassHint()))
+@@ -2682,6 +2717,7 @@
+     data->desired_state.rect = data->current_state.rect;
+ 
+     x11drv_xinput2_enable( data->display, data->whole_window );
++    data->qt_menu_no_focus = FALSE;
+     set_initial_wm_hints( data->display, data->whole_window );
+     set_wm_hints( data );
+ 
+@@ -2829,7 +2865,11 @@
+     if (!(data = get_win_data( hwnd ))) return;
+     if (!data->whole_window) goto done;
+ 
+-    if (offset == GWL_STYLE && (changed & WS_DISABLED))
++    if ((offset == GWL_STYLE && (changed & WS_DISABLED)) ||
++        (((offset == GWL_STYLE && (changed & (WS_POPUP | WS_CHILD))) ||
++          (offset == GWL_EXSTYLE && (changed & WS_EX_NOACTIVATE))) &&
++         (data->qt_menu_no_focus || is_kakao_noactivate_menu( data,
++              NtUserGetWindowLongW( hwnd, GWL_STYLE ), NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) ))))
+     {
+         set_wm_hints( data );
+         flush = TRUE;
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -685,6 +685,7 @@
+     struct window_rects rects;  /* window rects in monitor DPI, relative to parent client area */
+     struct host_window *parent; /* the host window parent, frame or embedder, NULL if root_window */
+     XIC         xic;            /* X input context */
++    UINT        qt_menu_no_focus : 1; /* Qt WS_EX_NOACTIVATE popup */
+     UINT        tray_menu : 1; /* managed KakaoTalk tray popup */
+     UINT        managed : 1;    /* is window managed? */
+     UINT        embedded : 1;   /* is window an XEMBED client? */

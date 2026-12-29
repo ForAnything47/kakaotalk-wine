@@ -1,0 +1,12 @@
+# patches/ 기준 경로  선행 패치 이름(확장자 제외)
+01-qt-transparency/qt-popup-alpha.patch
+07-clipboard/dib-png.patch
+02-window-management/window-restore.patch qt-popup-alpha
+02-window-management/minimized-gl-size.patch qt-popup-alpha
+04-menu-focus/tray-menu.patch qt-popup-alpha window-restore
+06-emoji/dwrite-cbdt.patch
+03-tray-activation/tray-activation.patch tray-menu
+02-window-management/window-resync.patch tray-activation
+05-touchscreen/pointer-frame.patch
+05-touchscreen/touch-device.patch pointer-frame
+04-menu-focus/qt-menu-focus.patch tray-menu window-resync

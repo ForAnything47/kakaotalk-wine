@@ -1,0 +1,78 @@
+#!/bin/bash
+set -eu
+case "${1:-}" in
+    upgrade-tool)
+        shift
+        [[ -n ${1:-} && -f "$1/updater/update.py" ]] || { echo '새 소스 폴더를 지정하세요.' >&2; exit 2; }
+        kit=$1; shift
+        exec /usr/bin/python3 -I "$kit/updater/update.py" upgrade-tool "$@" ;;
+    update) shift; exec "$HOME/.local/bin/kakaotalk-wine-update" apply "$@" ;;
+    doctor|status|build|activate|cancel|recover|rollback|repair|uninstall|clean)
+        exec "$HOME/.local/bin/kakaotalk-wine-update" "$@" ;;
+esac
+runtime="$HOME/.local/opt/@RUNTIME@"
+export WINEPREFIX="$HOME/.local/share/wineprefixes/kakaotalk"
+app="$WINEPREFIX/@APP@"
+
+fail() {
+    printf '카카오톡 실행 중단 — %s\n' "$1" >&2
+    if [[ -x /usr/bin/notify-send ]]; then
+        /usr/bin/timeout 2 /usr/bin/notify-send -a 카카오톡 -u critical '카카오톡 실행 중단' "$1" || true
+    fi
+    exit 1
+}
+
+[[ ! -e "$HOME/.local/state/kakaotalk-runner/updates/transition.json" ]] ||
+    fail '전환이 끝나지 않았습니다. 상태를 확인한 뒤 kakaotalk-wine recover를 실행하세요.'
+
+# Do not let a different Wine version upgrade this prefix automatically.
+[[ -x "$runtime/bin/wine" && -x "$runtime/bin/wineserver" &&
+   -x "$runtime/lib/wine/x86_64-unix/wine" && -x "$runtime/lib/wine/x86_64-unix/wine-preloader" &&
+   -d "$runtime/share/wine" && ! -L "$runtime/share/wine" ]] ||
+    fail '전용 Wine 실행 파일 또는 공용 데이터가 없습니다.'
+(
+    cd "$runtime" || exit 1
+    for cmd in msidb msiexec notepad regedit regsvr32 wineboot winecfg wineconsole winedbg winefile winemine winepath; do
+        [[ $(readlink "bin/$cmd") == wine ]] || exit 1
+    done
+    printf '%s  runtime.sha256\n' '@MANIFEST@' | /usr/bin/sha256sum --check --quiet - || exit 1
+    /usr/bin/sha256sum --check --quiet --strict runtime.sha256
+) || fail '전용 Wine 파일 검증에 실패했습니다. 전용 런타임을 복구해 주세요.'
+[[ -f "$app/KakaoTalkUI.exe" && -f "$WINEPREFIX/system.reg" ]] ||
+    fail '기존 카카오톡 설치 또는 Wine 환경을 찾지 못했습니다.'
+
+unset WINEARCH WINEDLLPATH WAYLAND_DISPLAY
+export WINELOADER="$runtime/bin/wine" WINESERVER="$runtime/bin/wineserver"
+export PATH="$runtime/bin:$PATH"
+export WINEDLLOVERRIDES="winemenubuilder.exe=;mscoree=;mshtml=" WINEDEBUG=-all
+export QSG_RHI_BACKEND=opengl QSG_RENDER_LOOP=basic
+export LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8
+if [[ -z ${XMODIFIERS:-} ]] && command -v fcitx5 >/dev/null; then export XMODIFIERS=@im=fcitx; fi
+# Only enable window-manager workarounds on the tested desktop.
+unset WINE_QT_TOOLTIP_ALPHA WINE_QT_NOTIFICATION_ALPHA WINE_KWIN_RESTORE WINE_KWIN_KEEP_GL_SIZE
+unset WINE_KWIN_TRAY_MENU WINE_KWIN_TRAY_TIME WINE_KWIN_RESYNC WINE_QT_MENU_NOFOCUS
+export WINE_DWRITE_CBDT_PNG=1 WINE_CLIPBOARD_DIB_PNG=1
+profile=${KAKAO_WINE_PROFILE:-auto}
+if [[ $profile == auto ]]; then
+    case ":${XDG_CURRENT_DESKTOP:-}:" in
+        *:KDE:*) profile=kde ;;
+        *:GNOME:*) profile=gnome ;;
+        *) profile=generic ;;
+    esac
+fi
+case "$profile" in
+kde)
+export WINE_QT_TOOLTIP_ALPHA=1 WINE_QT_NOTIFICATION_ALPHA=1 WINE_KWIN_RESTORE=1 WINE_KWIN_KEEP_GL_SIZE=1 WINE_KWIN_TRAY_MENU=1
+export WINE_KWIN_TRAY_TIME=1
+export WINE_KWIN_RESYNC=1
+export WINE_QT_MENU_NOFOCUS=1
+    ;;
+gnome|generic) ;;
+*) fail 'KAKAO_WINE_PROFILE은 auto, kde, gnome, generic 중 하나입니다.' ;;
+esac
+unset WINE_KAKAO_DIRECT_TOUCH
+if /usr/bin/timeout -k 1s 2s "$runtime/bin/kakao-touch-device"; then
+    export WINE_KAKAO_DIRECT_TOUCH=1
+fi
+cd "$app"
+exec "$WINELOADER" ./KakaoTalkUI.exe "$@"

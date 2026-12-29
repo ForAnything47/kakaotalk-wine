@@ -1,0 +1,90 @@
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2086,13 +2086,86 @@
+     data->current_state.net_active_window = window;
+ }
+ 
++static BOOL get_restore_desktop( Display *display, Window window, const char *name, unsigned long *desktop )
++{
++    unsigned long count, remaining, *value;
++    Atom atom = XInternAtom( display, name, True ), type;
++    int format;
++    BOOL valid;
++
++    if (!atom || XGetWindowProperty( display, window, atom, 0, 1, False, XA_CARDINAL,
++                                     &type, &format, &count, &remaining, (unsigned char **)&value ))
++        return FALSE;
++    valid = type == XA_CARDINAL && format == 32 && count == 1 && !remaining;
++    if (valid) *desktop = *value;
++    XFree( value );
++    return valid;
++}
++
++/* KWin can manage an initially iconic window while the output is off without
++ * publishing WM_STATE. Only reconsider that pending map on an activation
++ * after a restore. Never write properties owned by the window manager. */
++static BOOL kwin_missing_iconic_state( struct x11drv_win_data *data )
++{
++    unsigned long count, remaining, desktop, current, i;
++    Window window = data->whole_window;
++    Display *display = data->display;
++    Atom type, hidden, *states;
++    XWindowAttributes attr;
++    const char *option;
++    DWORD style;
++    int format;
++    BOOL found = FALSE;
++
++    if (!window || !data->managed || data->embedded || data->embedder ||
++        data->current_state.wm_state != WithdrawnState || data->pending_state.wm_state != IconicState ||
++        data->desired_state.wm_state != NormalState) return FALSE;
++    option = getenv( "WINE_KWIN_RESTORE" );
++    if (!option || strcmp( option, "1" )) return FALSE;
++    style = NtUserGetWindowLongW( data->hwnd, GWL_STYLE );
++    if ((style & (WS_VISIBLE | WS_MINIMIZE | WS_CHILD | WS_DISABLED)) != WS_VISIBLE ||
++        (NtUserGetWindowLongW( data->hwnd, GWL_EXSTYLE ) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return FALSE;
++
++    if (!XGetWindowAttributes( display, window, &attr ) || attr.map_state != IsUnmapped ||
++        attr.override_redirect) return FALSE;
++    if (!get_restore_desktop( display, attr.root, "_NET_CURRENT_DESKTOP", &current ) ||
++        !get_restore_desktop( display, window, "_NET_WM_DESKTOP", &desktop ) ||
++        (current != desktop && (UINT)desktop != ~0u)) return FALSE;
++
++    hidden = XInternAtom( display, "_NET_WM_STATE_HIDDEN", True );
++    if (!hidden || XGetWindowProperty( display, window, x11drv_atom(_NET_WM_STATE), 0, 64,
++                                       False, XA_ATOM, &type, &format, &count, &remaining,
++                                       (unsigned char **)&states )) return FALSE;
++    if (type == XA_ATOM && format == 32)
++        for (i = 0; i < count; i++) if (states[i] == hidden) found = TRUE;
++    XFree( states );
++    if (!found) return FALSE;
++
++    if (XGetWindowProperty( display, window, x11drv_atom(WM_STATE), 0, 0, False, AnyPropertyType,
++                            &type, &format, &count, &remaining, (unsigned char **)&states )) return FALSE;
++    XFree( states );
++    return type == None;
++}
++
+ static BOOL window_set_pending_activate( HWND hwnd, BOOL *withdrawn )
+ {
+     struct x11drv_win_data *data;
+     BOOL pending;
+ 
+     if (!(data = get_win_data( hwnd ))) return FALSE;
+-    if ((pending = !!data->wm_state_serial)) data->pending_state.activate = TRUE;
++    if ((pending = !!data->wm_state_serial))
++    {
++        data->pending_state.activate = TRUE;
++        if (kwin_missing_iconic_state( data ))
++        {
++            /* Let the existing _NET_ACTIVE_WINDOW request unminimize the
++             * window. Expect the WM's actual NormalState reply, not the
++             * missing IconicState. Keep the outstanding serial until then. */
++            TRACE( "restoring KWin window %p/%lx without iconic WM_STATE\n", hwnd, data->whole_window );
++            data->pending_state.wm_state = NormalState;
++            pending = FALSE;
++        }
++    }
+     *withdrawn = data->pending_state.wm_state == WithdrawnState;
+     release_win_data( data );
+ 

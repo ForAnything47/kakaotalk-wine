@@ -1,0 +1,43 @@
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -1139,7 +1139,7 @@
+ @ stdcall ShutdownBlockReasonDestroy(long)
+ # @ stub ShutdownBlockReasonQuery
+ # @ stub SignalRedirectionStartComplete
+-# @ stub SkipPointerFrameMessages
++2805 stdcall SkipPointerFrameMessages(long)
+ # @ stub SoftModalMessageBox
+ # @ stub SoundSentry
+ @ stdcall SubtractRect(ptr ptr ptr)
+--- a/dlls/user32/misc.c
++++ b/dlls/user32/misc.c
+@@ -543,6 +543,29 @@
+     return NtUserGetPointerInfoList( id, PT_POINTER, 0, 0, sizeof(*info), &entries, count, info );
+ }
+ 
++/**********************************************************************
++ *       SkipPointerFrameMessages  (USER32.@)
++ *
++ * Wine assigns a distinct frameId to every retrieved pointer message
++ * (win32u/input.c, pointer_info_from_msg). A frame contains just the
++ * retrieved pointer; even the next update of that ID is a new frame.
++ * Query this thread's frame and never drain unrelated queued input.
++ */
++BOOL WINAPI SkipPointerFrameMessages( UINT32 id )
++{
++    POINTER_INFO info;
++    UINT32 count = 1;
++
++    if (!GetPointerFrameInfo( id, &count, &info )) return FALSE;
++    if (count != 1 || info.pointerId != id)
++    {
++        SetLastError( ERROR_NOT_SUPPORTED );
++        return FALSE;
++    }
++    TRACE( "single-pointer frame %u consumed for id %u\n", info.frameId, id );
++    return TRUE;
++}
++
+ BOOL WINAPI GetPointerFrameInfoHistory( UINT32 id, UINT32 *entries, UINT32 *pointers, POINTER_INFO *info )
+ {
+     TRACE( "id %u, entries %p, pointers %p, info %p\n", id, entries, pointers, info );

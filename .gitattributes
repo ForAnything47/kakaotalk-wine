@@ -1,0 +1,5 @@
+* text=auto eol=lf
+# Unified diff context includes intentional whitespace.
+*.patch -text -whitespace
+updater/COPYING.LIB -text -whitespace
+updater/LICENSES/Wine.txt -text -whitespace

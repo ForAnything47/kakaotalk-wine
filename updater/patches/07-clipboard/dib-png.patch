@@ -1,0 +1,135 @@
+--- a/dlls/winex11.drv/clipboard.c
++++ b/dlls/winex11.drv/clipboard.c
+@@ -79,6 +79,7 @@
+ #include <limits.h>
+ #include <time.h>
+ #include <assert.h>
++#include <png.h>
+ 
+ #include "ntstatus.h"
+ #include "x11drv.h"
+@@ -131,6 +132,7 @@
+ static BOOL export_compound_text( Display *display, Window win, Atom prop, Atom target, void *data, size_t size );
+ static BOOL export_pixmap( Display *display, Window win, Atom prop, Atom target, void *data, size_t size );
+ static BOOL export_image_bmp( Display *display, Window win, Atom prop, Atom target, void *data, size_t size );
++static BOOL export_dib_png( Display *display, Window win, Atom prop, Atom target, void *data, size_t size );
+ static BOOL export_text_html( Display *display, Window win, Atom prop, Atom target, void *data, size_t size );
+ static BOOL export_hdrop( Display *display, Window win, Atom prop, Atom target, void *data, size_t size );
+ static BOOL export_targets( Display *display, Window win, Atom prop, Atom target, void *data, size_t size );
+@@ -177,6 +179,7 @@
+     { GIFW, 0,               XATOM_image_gif,           import_data,          export_data },
+     { JFIFW, 0,              XATOM_image_jpeg,          import_data,          export_data },
+     { PNGW, 0,               XATOM_image_png,           import_data,          export_data },
++    { 0, CF_DIB,             XATOM_image_png,           NULL,                 export_dib_png },
+     { HTMLFormatW, 0,        XATOM_HTML_Format,         import_data,          export_data },
+     { HTMLFormatW, 0,        XATOM_text_html,           import_text_html,     export_text_html },
+     { 0, 0,                  XATOM_TARGETS,             import_targets,       export_targets },
+@@ -305,6 +308,11 @@
+ 
+     for (i = 0; i < ARRAY_SIZE(builtin_formats); i++)
+     {
++        if (builtin_formats[i].export == export_dib_png)
++        {
++            const char *enabled = getenv("WINE_CLIPBOARD_DIB_PNG");
++            if (!enabled || strcmp(enabled, "1")) continue;
++        }
+         if (builtin_formats[i].name)
+             formats[i].id = register_clipboard_format( builtin_formats[i].name );
+         else
+@@ -1389,6 +1397,68 @@
+ }
+ 
+ 
++/* Offer an additional lossless target for DIB-only producers. The registered
++ * PNG format is earlier in format_list, so it always wins if supplied. */
++static BOOL export_dib_png( Display *display, Window win, Atom prop, Atom target, void *data, size_t size )
++{
++    const BITMAPINFOHEADER *hdr = data;
++    const BYTE *bits;
++    BYTE *pixels = NULL, *encoded = NULL;
++    png_image image = { .version = PNG_IMAGE_VERSION, .flags = PNG_IMAGE_FLAG_FAST };
++    size_t stride, offset, encoded_size, width, height;
++    BOOL ret = FALSE, alpha = FALSE;
++
++    if (size < sizeof(*hdr) || hdr->biSize < sizeof(*hdr) || hdr->biSize > size ||
++        hdr->biPlanes != 1 || hdr->biWidth <= 0 || !hdr->biHeight ||
++        hdr->biHeight == INT_MIN || (hdr->biBitCount != 24 && hdr->biBitCount != 32))
++        return FALSE;
++    width = hdr->biWidth;
++    height = abs(hdr->biHeight);
++    if (width > 65535 || height > 65535 || width * height > 64000000) return FALSE;
++
++    offset = hdr->biSize;
++    if (hdr->biCompression == BI_BITFIELDS)
++    {
++        const DWORD *masks = (const DWORD *)(hdr + 1);
++        if (hdr->biBitCount != 32 || size < sizeof(*hdr) + 3 * sizeof(DWORD) ||
++            masks[0] != 0xff0000 || masks[1] != 0xff00 || masks[2] != 0xff) return FALSE;
++        offset = max(offset, sizeof(*hdr) + 3 * sizeof(DWORD));
++        alpha = hdr->biSize >= sizeof(BITMAPV4HEADER) && masks[3] == 0xff000000;
++    }
++    else if (hdr->biCompression != BI_RGB) return FALSE;
++    if (hdr->biClrUsed > (size - offset) / sizeof(RGBQUAD)) return FALSE;
++    offset += hdr->biClrUsed * sizeof(RGBQUAD);
++    stride = ((width * hdr->biBitCount + 31) / 32) * 4;
++    if (height > (size - offset) / stride) return FALSE;
++    bits = (const BYTE *)data + offset;
++
++    /* The high byte in BI_RGB 32bpp is reserved, often entirely zero. */
++    if (hdr->biBitCount == 32 && !alpha)
++    {
++        size_t i;
++        if (!(pixels = malloc(width * height * 3))) return FALSE;
++        for (i = 0; i < width * height; ++i)
++            memcpy(pixels + 3 * i, bits + 4 * i, 3);
++        bits = pixels;
++        stride = width * 3;
++    }
++    image.width = width;
++    image.height = height;
++    image.format = alpha ? PNG_FORMAT_BGRA : PNG_FORMAT_BGR;
++    encoded_size = PNG_IMAGE_PNG_SIZE_MAX(image);
++    if ((encoded = malloc(encoded_size)) &&
++        png_image_write_to_memory(&image, encoded, &encoded_size, 0, bits,
++                                  hdr->biHeight > 0 ? -(int)stride : (int)stride, NULL))
++    {
++        put_property(display, win, prop, target, 8, encoded, encoded_size);
++        ret = TRUE;
++    }
++    png_image_free(&image);
++    free(encoded);
++    free(pixels);
++    return ret;
++}
++
+ /**************************************************************************
+  *		export_image_bmp
+  *
+@@ -1582,6 +1652,7 @@
+ {
+     struct clipboard_format *format;
+     UINT pos, count, *formats;
++    BOOL have_png = FALSE;
+     Atom *targets;
+ 
+     if (!(formats = get_clipboard_formats( &count ))) return FALSE;
+@@ -1600,6 +1671,8 @@
+         /* formats with id==0 are always exported */
+         if (format->id && !is_format_available( format->id, formats, count )) continue;
+         TRACE( "%d: %s -> %s\n", pos, debugstr_format( format->id ), debugstr_xatom( format->atom ));
++        if (format->export == export_dib_png && have_png) continue;
++        if (format->atom == GET_ATOM(XATOM_image_png)) have_png = TRUE;
+         targets[pos++] = format->atom;
+     }
+ 
+--- a/dlls/winex11.drv/Makefile.in
++++ b/dlls/winex11.drv/Makefile.in
+@@ -1,7 +1,7 @@
+ MODULE    = winex11.drv
+ UNIXLIB   = winex11.so
+ UNIX_CFLAGS  = $(X_CFLAGS) $(XKBREGISTRY_CFLAGS)
+-UNIX_LIBS    = -lwin32u $(X_LIBS) $(PTHREAD_LIBS) -lm
++UNIX_LIBS    = -lpng16 -lwin32u $(X_LIBS) $(PTHREAD_LIBS) -lm
+ 
+ VER_FILEDESCRIPTION_STR = "Wine X11 driver"
+ 

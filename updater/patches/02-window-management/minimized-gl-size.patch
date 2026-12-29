@@ -1,0 +1,33 @@
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -26,6 +26,7 @@
+ 
+ #include <stdarg.h>
+ #include <string.h>
++#include <stdlib.h>
+ #include <assert.h>
+ 
+ #include "windef.h"
+@@ -304,6 +305,22 @@
+     if (changes.height != surface->changes.height) mask |= CWHeight;
+     if (!mask) return;
+ 
++    /* Iconic geometry describes the minimized Windows icon, not the GL
++     * contents. Keep the last actual drawable size until a normal update. */
++    if (surface->client.format && hwnd == surface->client.toplevel && !surface->client.offscreen &&
++        mask == (CWWidth | CWHeight) && changes.width < surface->changes.width &&
++        changes.height < surface->changes.height && (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MINIMIZE))
++    {
++        const char *option = getenv( "WINE_KWIN_KEEP_GL_SIZE" );
++
++        if (option && !strcmp( option, "1" ))
++        {
++            TRACE( "keeping client %p/%lx at %dx%d while minimized\n", hwnd, surface->window,
++                   surface->changes.width, surface->changes.height );
++            return;
++        }
++    }
++
+     surface->changes = changes;
+     TRACE( "client window %p/%lx, requesting position %d,%d size %d,%d mask %#x\n", hwnd,
+            surface->window, changes.x, changes.y, changes.width, changes.height, mask );

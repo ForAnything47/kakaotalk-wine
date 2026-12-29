@@ -1,0 +1,33 @@
+name: Offline checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare native headers and offline test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libxi-dev libx11-dev desktop-file-utils openssl patch
+      - name: Check manifest, installer and rollback with a disposable home
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d)" LANG=C.UTF-8
+          unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+          make check-public check-native check-install check-release package
+          cp dist/development/kakaotalk-wine-update.tar.gz "$HOME/first.tar.gz"
+          make package
+          cmp "$HOME/first.tar.gz" dist/development/kakaotalk-wine-update.tar.gz
+          (cd dist/development && sha256sum -c kakaotalk-wine-update.tar.gz.sha256)
+          git diff --exit-code
+          changes=$(git status --porcelain=v1 --untracked-files=all)
+          test -z "$changes"

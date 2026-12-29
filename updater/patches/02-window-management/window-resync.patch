@@ -1,0 +1,246 @@
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -26,6 +26,7 @@
+ #include "config.h"
+ 
+ #include <poll.h>
++#include <stdlib.h>
+ #include <X11/Xatom.h>
+ #include <X11/keysym.h>
+ #include <X11/Xlib.h>
+@@ -87,6 +88,7 @@
+ static BOOL X11DRV_UnmapNotify( HWND hwnd, XEvent *event );
+ static BOOL X11DRV_ReparentNotify( HWND hwnd, XEvent *event );
+ static BOOL X11DRV_GravityNotify( HWND hwnd, XEvent *event );
++static void reconcile_kakao_restore( struct x11drv_win_data *data, unsigned long serial, Time time );
+ static BOOL X11DRV_ConfigureNotify( HWND hwnd, XEvent *event );
+ static BOOL X11DRV_PropertyNotify( HWND hwnd, XEvent *event );
+ static BOOL X11DRV_ClientMessage( HWND hwnd, XEvent *event );
+@@ -1012,6 +1014,7 @@
+     if (size.cx == 1 && size.cy == 1 && IsRectEmpty( &data->rects.window )) size.cx = size.cy = 0;
+     SetRect( &rect, pos.x, pos.y, pos.x + size.cx, pos.y + size.cy );
+     window_configure_notify( data, event->serial, &rect );
++    reconcile_kakao_restore( data, event->serial, CurrentTime );
+ 
+     release_win_data( data );
+ 
+@@ -1083,6 +1086,43 @@
+     return ret;
+ }
+ 
++#define RESTORE_GUARD_MS 300
++
++/* KWin may already have restored a window while Wine still considers it
++ * iconic. In that case both state and geometry updates can stay blocked.
++ * Re-use the WM_STATE path, never move a window or request focus here. */
++static void reconcile_kakao_restore( struct x11drv_win_data *data, unsigned long serial, Time time )
++{
++    Display *display = data->display;
++    Window window = data->whole_window;
++    XWindowAttributes attr;
++    const char *option;
++    DWORD style;
++
++    if (!data->wm_state_serial && data->current_state.wm_state == NormalState &&
++        data->desired_state.wm_state == NormalState) return;
++    if (!window || !data->managed || data->embedded || data->embedder || data->tray_menu ||
++        data->state_locks || data->reparenting || data->tray_restore_tick || is_virtual_desktop() ||
++        data->desired_state.wm_state == WithdrawnState || serial < data->wm_state_serial) return;
++    if (data->wm_state_serial && NtGetTickCount() - data->wm_request_tick < RESTORE_GUARD_MS) return;
++    if (!process_name || strcmp( process_name, "kakaotalkui.exe" )) return;
++    if (!(option = getenv( "WINE_KWIN_RESYNC" )) || strcmp( option, "1" )) return;
++    style = NtUserGetWindowLongW( data->hwnd, GWL_STYLE );
++    if ((style & (WS_VISIBLE | WS_DISABLED | WS_CHILD)) != WS_VISIBLE ||
++        !(style & WS_MINIMIZEBOX) || NtUserGetWindowRelative( data->hwnd, GW_OWNER ) ||
++        (NtUserGetWindowLongW( data->hwnd, GWL_EXSTYLE ) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return;
++
++    /* Do not cancel a legitimate minimize, a background map, or a hide. */
++    if (get_net_active_window( display ) != window ||
++        !XGetWindowAttributes( display, window, &attr ) || attr.override_redirect ||
++        attr.map_state != IsViewable || get_window_wm_state( display, window ) != NormalState) return;
++    TRACE( "rechecking restored client %p/%lx current %u pending %u desired %u serial %lu\n",
++           data->hwnd, window, data->current_state.wm_state, data->pending_state.wm_state,
++           data->desired_state.wm_state, data->wm_state_serial );
++    window_wm_state_notify( data, serial, NormalState, time );
++}
++
++
+ /***********************************************************************
+  *           get_window_xembed_info
+  */
+@@ -1124,6 +1164,56 @@
+     }
+ }
+ 
++/* KWin can skip IconicState while DPMS is off. If Wine then treats a
++ * genuine NormalState as transient, no further X event is guaranteed.
++ * Keep the minimize grace period and arm at most once for this request. */
++static void check_transient_restore( struct x11drv_win_data *data, unsigned long serial, Time time )
++{
++    DWORD elapsed = NtGetTickCount() - data->wm_request_tick;
++    const char *option;
++
++    if (data->restore_timer_serial || !data->managed || data->embedded || data->embedder ||
++        data->tray_menu || data->desired_state.wm_state == WithdrawnState || is_virtual_desktop()) return;
++    if (!process_name || strcmp( process_name, "kakaotalkui.exe" )) return;
++    if (!(option = getenv( "WINE_KWIN_RESYNC" )) || strcmp( option, "1" )) return;
++
++    if (elapsed >= RESTORE_GUARD_MS)
++    {
++        reconcile_kakao_restore( data, serial, time );
++        return;
++    }
++    if (NtUserSetSystemTimer( data->hwnd, SYSTEM_TIMER_KWIN_RESTORE, RESTORE_GUARD_MS - elapsed + 16 ))
++    {
++        data->restore_timer_serial = data->wm_state_serial;
++        TRACE( "armed KWin restore check %p serial %lu age %u\n", data->hwnd, data->wm_state_serial, elapsed );
++    }
++}
++
++void recheck_kakao_restore( HWND hwnd )
++{
++    struct x11drv_win_data *data = get_win_data( hwnd );
++    unsigned long serial;
++    BOOL updated = FALSE;
++
++    if (!data) return;
++    serial = data->restore_timer_serial;
++    /* A queued tick from a cancelled timer must not consume a newer timer. */
++    if (serial && NtGetTickCount() - data->wm_request_tick >= RESTORE_GUARD_MS)
++    {
++        NtUserKillSystemTimer( hwnd, SYSTEM_TIMER_KWIN_RESTORE );
++        data->restore_timer_serial = 0;
++        TRACE( "checking deferred KWin restore %p serial %lu\n", hwnd, serial );
++        if (serial == data->wm_state_serial && data->pending_state.wm_state == IconicState &&
++            data->current_state.wm_state == NormalState)
++        {
++            reconcile_kakao_restore( data, serial, CurrentTime );
++            updated = !data->wm_state_serial;
++        }
++    }
++    release_win_data( data );
++    if (updated) NtUserPostMessage( hwnd, WM_WINE_WINDOW_STATE_CHANGED, 0, 0 );
++}
++
+ /***********************************************************************
+  *           handle_wm_state_notify
+  *
+@@ -1138,6 +1228,9 @@
+     if (!(data = get_win_data( hwnd ))) return;
+     if (event->state == PropertyNewValue) value = get_window_wm_state( event->display, event->window );
+     window_wm_state_notify( data, event->serial, value, event->time );
++    if (value == NormalState && data->wm_state_serial && event->serial >= data->wm_state_serial &&
++        data->current_state.wm_state == NormalState && data->pending_state.wm_state == IconicState)
++        check_transient_restore( data, event->serial, event->time );
+     activate = value == NormalState && !data->wm_state_serial && data->current_state.activate;
+     release_win_data( data );
+ 
+@@ -1164,6 +1257,7 @@
+     if (!(data = get_win_data( hwnd ))) return;
+     if (event->state == PropertyNewValue) value = get_window_net_wm_state( event->display, event->window );
+     window_net_wm_state_notify( data, event->serial, value );
++    reconcile_kakao_restore( data, event->serial, event->time );
+     release_win_data( data );
+ 
+     NtUserPostMessage( hwnd, WM_WINE_WINDOW_STATE_CHANGED, 0, 0 );
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1682,6 +1682,13 @@
+     window_set_user_time( data, stamp, FALSE );
+ }
+ 
++static void cancel_restore_timer( struct x11drv_win_data *data )
++{
++    if (!data->restore_timer_serial) return;
++    NtUserKillSystemTimer( data->hwnd, SYSTEM_TIMER_KWIN_RESTORE );
++    data->restore_timer_serial = 0;
++}
++
+ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, BOOL activate )
+ {
+     UINT old_state = data->pending_state.wm_state;
+@@ -1740,6 +1747,8 @@
+ 
+     data->pending_state.wm_state = new_state;
+     data->pending_state.activate = activate;
++    cancel_restore_timer( data );
++    data->wm_request_tick = NtGetTickCount();
+     data->wm_state_serial = NextRequest( data->display );
+     TRACE( "window %p/%lx, requesting WM_STATE %#x -> %#x serial %lu, foreground %p, activate %u\n", data->hwnd, data->whole_window,
+            old_state, new_state, data->wm_state_serial, NtUserGetForegroundWindow(), activate );
+@@ -2021,6 +2030,7 @@
+     if (!handle_state_change( serial, expect_serial, sizeof(value), &value, desired, pending,
+                               current, expected, prefix, received, reason ))
+         return;
++    cancel_restore_timer( data );
+     data->current_state.activate = data->pending_state.activate;
+     data->reparenting = 0;
+ 
+@@ -2730,6 +2740,7 @@
+     memset( &data->desired_state, 0, sizeof(data->desired_state) );
+     memset( &data->pending_state, 0, sizeof(data->pending_state) );
+     memset( &data->current_state, 0, sizeof(data->current_state) );
++    cancel_restore_timer( data );
+     data->wm_state_serial = 0;
+     data->net_wm_state_serial = 0;
+     data->mwm_hints_serial = 0;
+@@ -3776,6 +3787,9 @@
+ 
+     switch(msg)
+     {
++    case WM_WINE_RECHECK_RESTORE:
++        recheck_kakao_restore( hwnd );
++        return 0;
+     case WM_X11DRV_UPDATE_CLIPBOARD:
+         return update_clipboard( hwnd );
+     case WM_X11DRV_SET_WIN_REGION:
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -710,6 +710,8 @@
+     struct window_state desired_state; /* window state tracking the desired / win32 state */
+     struct window_state pending_state; /* window state tracking the pending / requested state */
+     struct window_state current_state; /* window state tracking the current X11 state */
++    unsigned long restore_timer_serial; /* pending one-shot check on the owning GUI thread */
++    DWORD wm_request_tick; /* age check before reconciling a pending WM_STATE */
+     unsigned long wm_state_serial;     /* serial of last pending WM_STATE request */
+     unsigned long net_wm_state_serial; /* serial of last pending _NET_WM_STATE request */
+     unsigned long wm_hints_serial;     /* serial of last pending WM_HINTS request */
+@@ -729,6 +731,7 @@
+ extern BOOL window_is_reparenting( HWND hwnd );
+ extern BOOL window_should_take_focus( HWND hwnd, Time time );
+ extern BOOL window_has_pending_wm_state( HWND hwnd, UINT state );
++extern void recheck_kakao_restore( HWND hwnd );
+ extern void window_wm_state_notify( struct x11drv_win_data *data, unsigned long serial, UINT value, Time time );
+ extern void window_net_wm_state_notify( struct x11drv_win_data *data, unsigned long serial, UINT value );
+ extern void window_wm_hints_notify( struct x11drv_win_data *data, unsigned long serial, const XWMHints *hints );
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -647,6 +647,7 @@
+     WM_WINE_FIRST_DRIVER_MSG = 0x80001000,  /* range of messages reserved for the USER driver */
+     WM_WINE_CLIPCURSOR = 0x80001ff0, /* internal driver notification messages */
+     WM_WINE_SETCURSOR,
++    WM_WINE_RECHECK_RESTORE,
+     WM_WINE_LAST_DRIVER_MSG = 0x80001fff
+ };
+ 
+@@ -716,6 +717,7 @@
+ };
+ 
+ #define WM_SYSTIMER  0x0118
++#define SYSTEM_TIMER_KWIN_RESTORE 0x4b52
+ 
+ /* NtUserQueryWindow info classes */
+ typedef enum _WINDOWINFOCLASS
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -4069,6 +4069,10 @@
+     {
+         switch (msg->wParam)
+         {
++            case SYSTEM_TIMER_KWIN_RESTORE:
++                TRACE( "dispatching KWin restore timer %p\n", msg->hwnd );
++                return user_driver->pWindowMessage( msg->hwnd, WM_WINE_RECHECK_RESTORE, 0, 0 );
++
+             case SYSTEM_TIMER_CARET:
+                 toggle_caret( msg->hwnd );
+                 return 0;
