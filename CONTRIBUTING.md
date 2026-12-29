@@ -2,6 +2,17 @@
 
 처음 참여한다면 [구성 요소와 실행 흐름](docs/architecture.md)에서 수정할 파일을 찾고 [검사 순서](#검사-순서)를 따라가세요. [검증 기록](docs/verification.md)에서 자동 검사로 확인할 수 있는 범위와 실기기에서 확인할 항목을 구분했습니다.
 
+## 이슈 등록과 풀 리퀘스트
+
+취약점이나 개인정보 노출은 공개 이슈나 풀 리퀘스트(PR)에 적지 마세요. [보안 안내](SECURITY.md)에서 신고 방법을 먼저 확인하세요.
+
+1. [자주 묻는 질문](docs/faq.md)과 [문제 해결](docs/troubleshooting.md)을 살펴보고 [기존 이슈](https://github.com/ForAnything47/kakaotalk-wine/issues)를 검색하세요. 같은 문제가 있다면 재현 환경이나 새로 확인한 내용을 해당 이슈에 덧붙여 주세요.
+2. 새 이슈는 [버그 신고](https://github.com/ForAnything47/kakaotalk-wine/issues/new?template=bug.yml) 또는 [기능 제안](https://github.com/ForAnything47/kakaotalk-wine/issues/new?template=feature.yml) 양식을 사용하세요. 버그는 재현 순서와 기대한 결과, 실제 결과를 적어 주세요. 기능 제안은 겪고 있는 불편과 원하는 동작을 설명하면 됩니다.
+3. 직접 수정한다면 별도 브랜치에서 한 가지 문제에 집중하세요. Wine 코드를 바꿀 때는 [패치 변경](#패치-변경)을 참고하세요.
+4. [변경 범위에 맞는 검사](#검사-순서)를 실행하세요. 설치와 원복은 [격리 환경](#신규-설치부터-원복까지-시험)에서 확인하고, 공유할 파일과 결과에 [민감한 자료](#문제-보고와-공개-전-점검)가 없는지 확인하세요.
+5. PR을 열면 [기본 양식](https://github.com/ForAnything47/kakaotalk-wine/blob/main/.github/PULL_REQUEST_TEMPLATE.md)에 맞춰 변경 목적과 영향, 검증 환경과 결과, 확인하지 못한 사항을 적어 주세요. 관련 이슈가 있으면 번호로 연결하세요.
+6. GitHub Actions의 **Offline checks** 결과를 확인하세요. 검사가 실패하면 원인을 살펴보고 수정한 뒤 다시 검증하세요. 리뷰 의견을 반영하면 관리자가 변경 사항과 검사 결과를 확인하고 병합 여부를 결정합니다.
+
 ## 저장소 경계
 
 `updater/`는 설치용 소스 전체입니다. 실행 중인 Wine 디렉터리나 사용자 홈에 설치된 업데이트 도구에서 직접 수정하면 다음 빌드에서 변경이 사라질 수 있습니다. 이 저장소에서 변경하고 검증한 뒤 배포본을 만듭니다. `tools/`와 루트 문서는 관리 도구 압축본에 들어가지 않습니다. 대응 소스에는 함께 포함합니다.

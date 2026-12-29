@@ -9,8 +9,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release
 
-METADATA = {'.gitignore', '.gitattributes', '.github/workflows/check.yml',
-            '.github/ISSUE_TEMPLATE/bug.yml', '.github/PULL_REQUEST_TEMPLATE.md'}
+METADATA = {'AGENTS.md', '.gitignore', '.gitattributes', '.github/workflows/check.yml',
+            '.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/feature.yml',
+            '.github/ISSUE_TEMPLATE/config.yml', '.github/PULL_REQUEST_TEMPLATE.md'}
 
 
 def main():

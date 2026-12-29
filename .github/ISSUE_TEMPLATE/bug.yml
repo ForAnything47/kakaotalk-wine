@@ -1,35 +1,67 @@
-name: 동작 문제
-description: 설치, 실행, 업데이트, 원복 또는 화면 동작의 문제를 보고합니다.
+name: 버그 신고
+description: 설치 중 오류가 나거나 사용 중 기능이 예상과 다르게 동작할 때 알려 주세요.
 body:
   - type: markdown
     attributes:
       value: |
-        이슈는 공개됩니다. 대화, 연락처, QR, 계정, 홈 경로, 전체 로그, 덤프, 스크린샷 및 prefix를 첨부하지 마세요.
-        민감한 문제는 SECURITY.md를 먼저 참고하세요.
+        [문제 해결](https://github.com/ForAnything47/kakaotalk-wine/blob/main/docs/troubleshooting.md)과 기존 이슈를 먼저 확인해 주세요.
+        **계정, 대화, 연락처, QR 코드, 홈 경로, 화면 캡처, 전체 로그, 덤프, Wine 데이터 폴더는 올리지 마세요.**
+        취약점이나 개인정보 노출은 이슈에 쓰지 말고 [보안 안내](https://github.com/ForAnything47/kakaotalk-wine/blob/main/SECURITY.md)를 따라 주세요.
+  - type: dropdown
+    id: category
+    attributes:
+      label: 문제 유형
+      description: 증상과 가장 가까운 항목을 선택하세요.
+      options:
+        - 설치 및 실행
+        - 화면 렌더링
+        - 한글 입력 및 글꼴
+        - 트레이 및 알림
+        - 터치스크린
+        - 업데이트 및 원복
+        - 기타
+    validations:
+      required: true
   - type: input
     id: environment
     attributes:
-      label: 배포판, 데스크톱 버전, Wayland 또는 X11
-      placeholder: Kubuntu 24.04.5, Plasma 5.27, Wayland
+      label: 사용 환경
+      description: 배포판과 데스크톱 버전, 세션 종류(Wayland 또는 X11), 실기기 또는 가상 머신 여부를 적어 주세요.
+      placeholder: Kubuntu 24.04.5, KDE Plasma 5.27, Wayland, 실기기
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: 카카오톡 버전, Wine 버전, 러너 리비전과 설치 방식
-      description: status 출력에서 버전과 리비전만 옮겨 주세요.
+      label: 버전과 설치 방식
+      description: |
+        카카오톡 버전, 전용 Wine 버전과 러너 리비전, 설치 방식(배포 파일 또는 직접 빌드)을 적어 주세요.
+        `~/.local/bin/kakaotalk-wine status`에서 버전과 리비전만 옮기세요. 설치에 실패했다면 받은 파일 이름만 적어도 됩니다.
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
       label: 재현 순서와 발생 빈도
+      placeholder: |
+        1. 카카오톡 메인 창을 엽니다.
+        2. 다른 앱으로 메인 창을 가립니다.
+        3. 트레이 아이콘을 더블클릭합니다.
+        5번 중 2번 발생합니다.
     validations:
       required: true
   - type: textarea
-    id: result
+    id: expected
     attributes:
-      label: 기대한 동작과 실제 동작
-      description: 실사용 또는 가상 환경 여부를 포함해 주세요.
+      label: 기대한 동작
+      placeholder: 카카오톡 메인 창이 다른 앱 앞으로 나옵니다.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 실제 동작
+      description: 오류 문구가 있다면 개인 정보를 지우고 필요한 부분만 적어 주세요.
+      placeholder: 메인 창이 다른 앱 뒤에 그대로 있습니다.
     validations:
       required: true

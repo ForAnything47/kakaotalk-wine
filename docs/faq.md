@@ -8,7 +8,7 @@
 
 ## 어떤 파일을 받아야 하나요?
 
-[처음 설치하기](../README.md#파일-준비)에 나온 러너, 관리 도구, `SHA256SUMS`와 카카오에서 받은 `KakaoTalk_Setup.exe`를 준비하세요. 러너는 압축을 풀지 않습니다.
+[설치 파일 다운로드](../README.md#1-설치-파일-다운로드)에 나온 러너, 관리 도구, `SHA256SUMS`와 카카오에서 받은 `KakaoTalk_Setup.exe`를 준비하세요. 러너는 압축을 풀지 않습니다.
 
 - `kakaotalk-wine-1.0.0-rc.1-source.tar.gz`는 패치를 적용한 Wine 전체 소스와 빌드 도구입니다. GitHub가 자동으로 제공하는 소스 압축본에는 저장소 파일만 들어 있습니다.
 - `manifest.json`에는 프로젝트 버전, Wine 버전, 커밋과 파일별 해시가 있습니다.

@@ -6,7 +6,7 @@ Linux에서 Windows용 카카오톡을 실행하기 위한 비공식 Wine 패치
 
 **v1.0.0-rc.1** · Wine 11.23 기반의 첫 정식 출시 후보
 
-[설치 파일](#파일-준비) · [처음 설치하기](#처음-설치하기) · [업데이트 및 롤백](#업데이트-및-롤백) · [문제 해결](docs/troubleshooting.md)
+[다운로드](https://github.com/ForAnything47/kakaotalk-wine/releases/tag/v1.0.0-rc.1) · [처음 설치하기](#처음-설치하기) · [업데이트 및 롤백](#업데이트-및-롤백) · [문제 해결](docs/troubleshooting.md)
 
 ## 주요 기능
 
@@ -17,7 +17,8 @@ Linux에서 Windows용 카카오톡을 실행하기 위한 비공식 Wine 패치
 
 ## 지원 환경
 
-- **시스템** — x86-64 Linux, glibc 2.35 이상, Python 3.11 이상, Bash, awk, 한국어 로케일(`ko_KR.UTF-8`)
+- **시스템** — x86-64 Linux, glibc 2.35 이상, Bash, awk, 한국어 로케일(`ko_KR.UTF-8`)
+- **Python** — 설치와 관리에 사용하는 시스템 Python(`/usr/bin/python3`)의 버전이 3.11 이상이어야 합니다.
 - **화면** — OpenGL과 X11 또는 XWayland(Wayland 세션)
 - **글꼴** — 나눔바른고딕, Noto Sans CJK KR, 나눔고딕, Noto Sans KR 중 하나가 필요합니다. Noto Color Emoji와 DejaVu Sans도 설치하세요.
 - **여유 공간** — 미리 빌드한 러너로 설치할 때 5 GiB 이상 권장. 백업 공간은 별도로 필요합니다.
@@ -26,9 +27,9 @@ GNOME에서도 이모지와 이미지 복사를 사용할 수 있습니다. KWin
 
 ## 처음 설치하기
 
-### 파일 준비
+### 1. 설치 파일 다운로드
 
-`v1.0.0-rc.1` 배포 폴더에서 아래 세 파일을 새 폴더에 모으세요. [GitHub Releases](https://github.com/ForAnything47/kakaotalk-wine/releases)에서 받는 경우 버전이 같은 항목의 **Assets**를 사용하세요.
+[v1.0.0-rc.1 다운로드 페이지](https://github.com/ForAnything47/kakaotalk-wine/releases/tag/v1.0.0-rc.1)의 **Assets**에서 아래 세 파일을 내려받아 새 폴더에 저장하세요. 설치할 때는 `-source.tar.gz`로 끝나는 파일이나 GitHub의 **Source code** 압축 파일이 필요 없습니다.
 
 | 파일 | 용도 |
 |---|---|
@@ -36,9 +37,9 @@ GNOME에서도 이모지와 이미지 복사를 사용할 수 있습니다. KWin
 | `kakaotalk-wine-1.0.0-rc.1-x86_64.tar.gz` | 카카오톡 전용 Wine. 압축을 풀지 않고 사용합니다. |
 | `SHA256SUMS` | 설치 파일이 배포본과 일치하는지 확인하는 체크섬 목록 |
 
-[카카오 공식 배포처](https://lk.kakaocdn.net/talkpc/talk/qwin64/KakaoTalk_Setup.exe)에서 **Windows용 카카오톡 설치 파일**(`KakaoTalk_Setup.exe`)도 받아 같은 폴더에 넣으세요.
+마지막으로 [카카오 공식 배포처](https://lk.kakaocdn.net/talkpc/talk/qwin64/KakaoTalk_Setup.exe)에서 **Windows용 카카오톡 설치 파일**(`KakaoTalk_Setup.exe`)을 받으세요. 같은 폴더에 파일이 총 **4개** 있으면 준비가 끝납니다.
 
-### 관리 도구 준비
+### 2. 관리 도구 압축 해제 및 환경 검사
 
 파일을 모아 둔 폴더에서 터미널을 여세요. **Fish 등 다른 셸을 사용한다면 먼저 `bash`를 입력하고 Enter를 누르세요.** 아래 두 단계는 같은 Bash 터미널에서 진행합니다. `sudo`는 필요 없습니다.
 
@@ -48,14 +49,14 @@ GNOME에서도 이모지와 이미지 복사를 사용할 수 있습니다. KWin
 echo '8515f7774e722987ea05821ff87982c5c8c3473b9ec8e4c8ffd75e9f8380ec64  kakaotalk-wine-update.tar.gz' | sha256sum -c - &&
 tar -xzf kakaotalk-wine-update.tar.gz &&
 cd kakaotalk-wine-update &&
-python3 -I deps.py --check-deps
+/usr/bin/python3 -I deps.py --check-deps
 ```
 
-오류가 나오면 [설치 문제 해결](docs/troubleshooting.md#설치가-중단될-때)을 먼저 확인하세요.
+`기본 의존성 검사 통과`가 표시되면 다음 단계로 넘어가세요. 오류가 나오면 [설치 문제 해결](docs/troubleshooting.md#설치가-중단될-때)을 먼저 확인하세요.
 
-### 관리 도구 압축을 푼 폴더에서
+### 3. 카카오톡 설치
 
-같은 터미널에서 아래 명령을 실행하면 러너의 해시를 확인한 뒤 카카오톡을 설치합니다. 현재 사용자에게만 설치한다는 안내가 뜨면 **확인**을 누르세요.
+2단계에서 이동한 `kakaotalk-wine-update` 폴더에서 아래 명령을 실행하세요. 설치 도구가 러너의 해시를 확인한 뒤 카카오톡을 설치합니다. 현재 사용자에게만 설치한다는 안내가 뜨면 **확인**을 누르세요.
 
 ```sh
 runner=kakaotalk-wine-1.0.0-rc.1-x86_64.tar.gz
@@ -108,13 +109,21 @@ Wine을 [소스에서 직접 빌드](updater/README.md#프로젝트-루트에서
 ~/.local/bin/kakaotalk-wine uninstall --dry-run
 ```
 
-실행기와 메뉴 바로가기를 제거하려면 `--dry-run`을 `--yes`로 바꾸세요. **사용자 데이터와 전용 Wine은 남습니다.** 러너만 정리하거나 백업까지 지우려면 [파일 정리와 완전 삭제](updater/README.md#파일-정리와-완전-삭제)를 참고하세요.
+미리보기에서 보관할 항목을 확인한 뒤 `--dry-run`을 `--yes`로 바꾸면 실행기와 메뉴 바로가기가 사라집니다. 전용 Wine과 관리 도구는 그대로 남습니다.
 
-완전 삭제는 되돌릴 수 없습니다. 필요한 백업은 관리 폴더 밖에 보관하세요.
+설치 해제 시 카카오톡과 사용자 데이터가 들어 있는 폴더를 `~/.local/state/kakaotalk-runner/uninstalled-*/` 아래로 옮깁니다. 정확한 경로는 명령이 끝나면 표시됩니다. **재설치해도 이전 데이터는 자동으로 복원되지 않습니다.**
+
+러너를 정리하거나 백업까지 지우려면 [파일 정리와 완전 삭제](updater/README.md#파일-정리와-완전-삭제)를 참고하세요. **완전 삭제는 위 보관본도 지우며 되돌릴 수 없습니다.** 필요한 자료는 먼저 관리 폴더 밖에 복사하세요.
 
 ## 검증 범위와 알려진 문제
 
-가상 KDE 환경의 설치 시험은 로그인 창이 열리는 단계까지 진행합니다. 실계정 로그인과 메시지 송수신, 물리 터치 장치는 별도 확인이 필요합니다.
+| 시험한 버전 | 환경 | 확인한 내용 |
+|---|---|---|
+| v1.0.0-rc.1 | 가상 KWin·XWayland | 신규 설치, 로그인 창 표시, 러너 업데이트와 롤백, 완전 삭제 및 재설치 |
+| 이전 개발 빌드 | Kubuntu 24.04.5 LTS, Fedora KDE 44 | VirtualBox와 KVM에서 로그인 창 표시 |
+| 이전 개발 빌드 | Ubuntu Desktop 24.04.5 LTS, Fedora Workstation 44 | VirtualBox와 KVM에서 로그인 창 표시 |
+
+이번 후보로 네 배포판을 다시 시험하지는 않았습니다. 실계정 로그인, 메시지 송수신, 실제 GPU와 터치스크린에서의 동작은 별도 확인이 필요합니다.
 
 - [한글 입력이 늦거나 글씨가 너무 작을 때](docs/faq.md#글씨가-작거나-한글-입력이-늦으면-어떻게-하나요)
 - [설치 파일의 해시가 다르거나 실행이 중단될 때](docs/troubleshooting.md)

@@ -1,0 +1,33 @@
+name: 기능 제안
+description: 새로 필요한 기능이나 더 편리하게 바꾸고 싶은 동작을 제안해 주세요.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        어떤 상황에서 무엇을 하고 싶은지 알려 주세요. 구현 방법은 몰라도 괜찮습니다.
+        계정, 대화, 연락처, QR 코드, 홈 경로, 화면 캡처, 전체 로그, 덤프, Wine 데이터 폴더는 올리지 마세요.
+        민감한 문제는 [보안 안내](https://github.com/ForAnything47/kakaotalk-wine/blob/main/SECURITY.md)를 따라 주세요.
+  - type: textarea
+    id: problem
+    attributes:
+      label: 어떤 점이 불편한가요?
+      placeholder: 백업이 여러 개라서 어느 것이 가장 최근 백업인지 찾기 어렵습니다.
+    validations:
+      required: true
+  - type: textarea
+    id: desired
+    attributes:
+      label: 어떻게 동작하면 좋을까요?
+      placeholder: 백업 날짜와 크기를 한 번에 보고 싶습니다.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: 지금은 어떻게 해결하고 있나요? (선택)
+      placeholder: 파일 관리자에서 폴더별로 날짜와 크기를 확인합니다.
+  - type: textarea
+    id: context
+    attributes:
+      label: 추가 참고 사항 (선택)
+      description: 특정 배포판이나 데스크톱 환경에서 필요한 기능이라면 함께 알려 주세요.

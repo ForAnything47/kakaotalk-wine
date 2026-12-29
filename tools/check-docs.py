@@ -43,7 +43,8 @@ def check_example(example, heading, location):
             args = words[i+1:]
             if '&&' in args:
                 args = args[:args.index('&&')]
-            kit = heading == '관리 도구 압축을 푼 폴더에서'
+            # The top-level quick start always uses the downloaded kit.
+            kit = location.startswith('README.md:') or heading == '관리 도구 압축을 푼 폴더에서'
             if args and args[0] in ('--check-deps', '--check-build-deps'):
                 insist(set(args[1:]) <= {'--download', '--signature'}, 'unknown dependency option')
                 insist(not kit, 'use python3 -I deps.py in the unpacked kit')
