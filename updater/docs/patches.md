@@ -19,6 +19,18 @@
 | 05 [touch-device](../patches/05-touchscreen/touch-device.patch) | touch-device | win32u/sysparams.c에서 직접 터치 장치 감지 결과를 Qt에 전달한다. KAKAO_DIRECT_TOUCH는 실행기가 결정한다. | direct.c와 metrics.c로 장치 필터와 설정별 반환값을 확인한다. 실사용에서 탭과 스크롤을 확인한다. |
 | 06 [dwrite-cbdt](../patches/06-emoji/dwrite-cbdt.patch) | dwrite-cbdt | dwrite의 dwrite_private.h, main.c, font.c, freetype.c, opentype.c에서 CBDT 컬러 이모지의 PNG를 지원한다. DWRITE_CBDT_PNG | sweep.c로 32·64비트 글리프와 PNG 결과를 비교한다. |
 | 07 [dib-png](../patches/07-clipboard/dib-png.patch) | dib-png | X11 clipboard.c에서 CF_DIB 이미지를 PNG로도 내보내고 Makefile.in에서 libpng16을 연결한다. CLIPBOARD_DIB_PNG | check-visual.py가 합성 이미지의 PNG·BMP 픽셀과 한글을 확인한다. 실제 앱 간 붙여넣기도 확인한다. |
+| 07 [file-copy](../patches/07-clipboard/file-copy.patch) | — | X11 clipboard.c에서 Linux 파일 목록을 CF_HDROP으로 전달할 때 Windows 셸에 필요한 Preferred DropEffect를 보완한다. | check-files.py와 files.c로 한글 파일명과 여러 파일의 셸 붙여넣기, 기존 효과 보존, 웹 주소 제외를 확인한다. |
+| 07 [file-paste](../patches/07-clipboard/file-paste.patch) | — | 카카오톡에서 Ctrl+V로 복사한 파일을 활성 창의 드롭 대상으로 전달한다. | tests/paste.h의 모의 수신 창으로 파일 목록과 거부, 중복 방지, 일반 붙여넣기를 확인한다. |
+
+### 파일 붙여넣기
+
+Windows 셸은 붙여넣을 때 파일 목록보다 먼저 복사 동작을 요청할 수 있다. CLIPBOARD의 파일 목록과 복사 동작 중 어느 쪽을 먼저 요청해도 유효한 로컬 경로가 있을 때 두 형식을 함께 제공한다. 원본에서 지정한 Windows 효과는 유지하며, 효과가 없으면 복사만 허용한다. URI 목록은 CRLF, LF, 마지막 줄바꿈 생략을 지원한다. 경로 중간에 널 문자가 있거나 퍼센트 인코딩이 잘못된 주소는 파일로 전달하지 않는다. 목록을 확장할 메모리가 부족하면 변환을 중단한다.
+
+KakaoTalkUI.exe의 활성 Qt 6 창에서 Ctrl+V를 누르면 Wine이 CF_HDROP의 로컬 파일 목록을 복사하고 클립보드를 닫는다. 기존 드롭 대상이 창 중앙에서 복사를 수락한 경우에만 파일을 한 번 전달한다. 수신 창이 거부하면 키 반복도 원래 창에 맡긴다. 폴더와 존재하지 않는 파일, 1 MiB를 초과하는 경로 목록은 제외한다. 클립보드의 텍스트와 기존 이미지 형식을 유지하며 우클릭 붙여넣기와 드래그앤드롭은 그대로 둔다.
+
+격리 시험에서 PDF, 한글 이름의 MD, PNG를 한 번에 전달하고 두 메시지 함수와 키 반복, 수신 거부, 보조키, 다른 앱, 일반 텍스트와 이미지 데이터의 동작을 확인한다. 모의 창은 로그인한 대화창의 첨부 확인 동작을 검증하지 않는다.
+
+셸 시험은 256개 항목의 긴 목록과 잘못된 경로를 확인하고 격리 폴더에서 모의 PDF와 MD의 복사 전후 내용을 비교한다. 실제 카카오톡에서는 T3 Code와 Dolphin에서 각각 파일을 복사한 뒤 대화 입력창에서 Ctrl+V를 눌러 첨부 창에 파일 이름과 개수가 맞는지 따로 확인한다. 확인 후 전송을 취소한다.
 
 ## Wine 갱신과 관리
 

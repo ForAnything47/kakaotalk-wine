@@ -25,7 +25,10 @@ def verify(root, *, previous=False):
                 or str(Path(name)) != name or name == 'SHA256SUMS'):
             raise RuntimeError('관리 도구 목록 오류')
         entries.add(name)
-    required = REQUIRED if previous else REQUIRED | {'inventory.py', 'upgrade.py', 'transition.py', 'cleanup.py', 'tests/check-visual.py', 'tests/visual.c'}
+    required = REQUIRED if previous else REQUIRED | {
+        'inventory.py', 'upgrade.py', 'transition.py', 'cleanup.py',
+        'tests/check-visual.py', 'tests/visual.c', 'tests/check-files.py', 'tests/files.c', 'tests/paste.h'
+    }
     actual = {p.relative_to(root).as_posix() for p in root.rglob('*')
               if p.is_symlink() or not p.is_dir()}
     if (not required <= entries or actual != entries | {'SHA256SUMS'}

@@ -179,7 +179,7 @@ def smoke(work, root, run):
     test = work/'test'
     test.mkdir(exist_ok=True)
     (test/'passed').unlink(missing_ok=True)
-    for exe in ['visual.exe','menu.exe','KakaoTalkUI.exe','sweep-x86_64.exe','sweep-i386.exe','touch-x86_64.exe','touch-i386.exe','metrics-i386.exe','metrics-x86_64.exe']:
+    for exe in ['visual.exe','files.exe','menu.exe','KakaoTalkUI.exe','sweep-x86_64.exe','sweep-i386.exe','touch-x86_64.exe','touch-i386.exe','metrics-i386.exe','metrics-x86_64.exe']:
         shutil.copy(work/exe,test)
     with (run/'smoke.log').open('w') as f:
         try:

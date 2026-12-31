@@ -15,6 +15,8 @@ Linux에서 Windows용 카카오톡을 실행하기 위한 비공식 Wine 패치
 - 터치스크린으로 버튼을 누르거나 대화 목록을 스크롤할 수 있습니다.
 - KDE Plasma에서 트레이 아이콘을 더블클릭해도 창이 앞으로 나오지 않거나, 창을 복원하면 화면이 잘리던 문제를 수정했습니다. 툴팁과 알림 주변의 검은 여백도 제거했습니다.
 
+**개발 버전**에서는 Linux 파일 관리자에서 복사한 파일을 대화창에 `Ctrl+V`로 붙여넣을 수 있습니다. 이 기능은 `v1.0.0-rc.1` 배포본에 포함되지 않았습니다. [파일 붙여넣기 동작과 제한](updater/docs/patches.md#파일-붙여넣기)
+
 ## 지원 환경
 
 - **시스템** — x86-64 Linux, glibc 2.35 이상, Bash, awk, 한국어 로케일(`ko_KR.UTF-8`)
@@ -131,6 +133,6 @@ Wine을 [소스에서 직접 빌드](updater/README.md#프로젝트-루트에서
 
 ## 개발 및 라이선스
 
-[프로젝트 구조](docs/architecture.md) · [Wine 패치 11개](updater/docs/patches.md) · [빌드와 테스트](CONTRIBUTING.md) · [오류 보고 시 주의사항](SECURITY.md)
+[프로젝트 구조](docs/architecture.md) · [Wine 패치 목록](updater/docs/patches.md) · [빌드와 테스트](CONTRIBUTING.md) · [오류 보고 시 주의사항](SECURITY.md)
 
 Wine 수정분에는 LGPL-2.1-or-later, 독립적으로 작성한 도구와 문서에는 MIT 라이선스를 적용합니다. [라이선스](LICENSE) · [저작권과 출처](NOTICE.md)

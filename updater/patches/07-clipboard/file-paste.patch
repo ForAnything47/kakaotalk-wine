@@ -1,0 +1,181 @@
+--- a/dlls/user32/clipboard.c
++++ b/dlls/user32/clipboard.c
+@@ -1104,6 +1104,144 @@
+     return droptarget;
+ }
+ 
++/* Build a private, file-only snapshot. An ordinary text URI is never a drop.
++ * Release the clipboard before calling the application (which may run a modal loop). */
++static IDataObject *clipboard_drop_files(void)
++{
++    const WCHAR *path, *end, *next;
++    struct format_entry *entry;
++    IDataObject *data = NULL;
++    const DROPFILES *files;
++    SIZE_T size, bytes;
++    HANDLE handle;
++
++    if (!NtUserIsClipboardFormatAvailable( CF_HDROP ) || !OpenClipboard( NULL )) return NULL;
++    if (!(handle = GetClipboardData( CF_HDROP ))) goto done;
++    size = GlobalSize( handle );
++    if (size < sizeof(*files) + 2 * sizeof(WCHAR) || size > 1024 * 1024) goto done;
++    if (!(files = GlobalLock( handle ))) goto done;
++    if (!files->fWide || files->pFiles != sizeof(*files) || size % sizeof(WCHAR)) goto unlock;
++    path = (const WCHAR *)(files + 1);
++    end = (const WCHAR *)((const char *)files + size);
++    if (!*path) goto unlock;
++    while (path < end && *path)
++    {
++        DWORD attr;
++        WCHAR drive[] = L"Z:\\";
++        for (next = path; next < end && *next; ++next) {}
++        if (next == end || next - path < 4 || path[1] != ':' || path[2] != '\\' ||
++            !((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))) goto unlock;
++        drive[0] = path[0];
++        if (GetDriveTypeW( drive ) != DRIVE_FIXED) goto unlock;
++        attr = GetFileAttributesW( path );
++        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) goto unlock;
++        path = next + 1;
++    }
++    if (path == end) goto unlock;
++    bytes = FIELD_OFFSET( struct format_entry, data ) + ((size + 7) & ~(SIZE_T)7);
++    if (!(entry = calloc( 1, bytes ))) goto unlock;
++    entry->format = CF_HDROP;
++    entry->size = size;
++    memcpy( entry->data, files, size );
++    data_object_create( bytes, entry, &data );
++    free( entry );
++unlock:
++    GlobalUnlock( handle );
++done:
++    NtUserCloseClipboard();
++    return data;
++}
++
++/* Use the same registered OLE target as a real file drop. Never replace
++ * dnd_data_object or synthesize mouse input, Enter or a send command. */
++static BOOL paste_drop( HWND focus )
++{
++    HWND hwnd = NtUserGetAncestor( focus, GA_ROOT );
++    WCHAR name[128], *suffix;
++    IDropTarget *target;
++    IDataObject *data;
++    DWORD effect = DROPEFFECT_COPY;
++    BOOL handled = FALSE;
++    POINTL pos;
++    POINT pt;
++    RECT r;
++
++    if (!hwnd || NtUserGetForegroundWindow() != hwnd || GetFocus() != focus || GetCapture() ||
++        GetWindowThreadProcessId( hwnd, NULL ) != GetCurrentThreadId() ||
++        !IsWindowEnabled( hwnd ) || !IsWindowVisible( hwnd ) || IsIconic( hwnd ) ||
++        (GetWindowLongW( hwnd, GWL_EXSTYLE ) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return FALSE;
++    if (!GetClassNameW( hwnd, name, ARRAY_SIZE(name) ) || wcsncmp( name, L"Qt6", 3 )) return FALSE;
++    suffix = name + 3;
++    while (*suffix >= '0' && *suffix <= '9') ++suffix;
++    if (wcscmp( suffix, L"QWindowOwnDCIcon" ) && wcscmp( suffix, L"QWindowOwnDC" ) &&
++        wcscmp( suffix, L"QWindowIcon" ) && wcscmp( suffix, L"QWindow" )) return FALSE;
++    if (!GetClientRect( hwnd, &r ) || IsRectEmpty( &r )) return FALSE;
++    pt.x = r.right / 2;
++    pt.y = r.bottom / 2;
++    if (!ClientToScreen( hwnd, &pt )) return FALSE;
++    pos.x = pt.x;
++    pos.y = pt.y;
++    if (!(data = clipboard_drop_files())) return FALSE;
++    if ((target = get_droptarget_pointer( hwnd )))
++    {
++        if (NtUserGetForegroundWindow() == hwnd && GetFocus() == focus &&
++            IDropTarget_DragEnter( target, data, MK_LBUTTON, pos, &effect ) == S_OK)
++        {
++            effect = DROPEFFECT_COPY;
++            if (IDropTarget_DragOver( target, MK_LBUTTON, pos, &effect ) == S_OK &&
++                effect == DROPEFFECT_COPY && NtUserGetForegroundWindow() == hwnd && GetFocus() == focus)
++            {
++                /* A target may open a confirmation dialog before returning.
++                 * Do not paste a second time, even if that dialog was cancelled. */
++                IDropTarget_Drop( target, data, MK_LBUTTON, pos, &effect );
++                handled = TRUE;
++            }
++            else IDropTarget_DragLeave( target );
++        }
++        IDropTarget_Release( target );
++    }
++    IDataObject_Release( data );
++    return handled;
++}
++
++void kakao_file_paste( MSG *msg )
++{
++    static LONG busy;
++    static HWND pasted;
++    WCHAR *exe;
++    DWORD error;
++    BOOL handled;
++
++    if (msg->message != WM_KEYDOWN || msg->wParam != 'V' || !msg->hwnd ||
++        !(NtUserGetKeyState( VK_CONTROL ) & 0x8000) || (NtUserGetKeyState( VK_SHIFT ) & 0x8000) ||
++        (NtUserGetKeyState( VK_MENU ) & 0x8000) || (NtUserGetKeyState( VK_LWIN ) & 0x8000) ||
++        (NtUserGetKeyState( VK_RWIN ) & 0x8000)) return;
++    exe = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
++    if (!exe || !(exe = wcsrchr( exe, '\\' )) || wcsicmp( exe + 1, L"KakaoTalkUI.exe" )) return;
++    if (!NtUserIsClipboardFormatAvailable( CF_HDROP )) return;
++    error = GetLastError();
++    if (InterlockedCompareExchange( &busy, 1, 0 ))
++        handled = TRUE;
++    else
++    {
++        /* Leave key repeats alone when the original paste fell through to Qt. */
++        if (msg->lParam & 0x40000000) handled = pasted == msg->hwnd;
++        else
++        {
++            handled = paste_drop( msg->hwnd );
++            pasted = handled ? msg->hwnd : NULL;
++        }
++        InterlockedExchange( &busy, 0 );
++    }
++    if (handled)
++    {
++        msg->message = WM_NULL;
++        msg->wParam = msg->lParam = 0;
++    }
++    SetLastError( error );
++}
++
++
+ /* Recursively searches for a window on given coordinates in a drag&drop specific manner.
+  *
+  * Don't use WindowFromPoint instead, because it omits the STATIC and transparent
+--- a/dlls/user32/message.c
++++ b/dlls/user32/message.c
+@@ -709,7 +709,9 @@
+  */
+ BOOL WINAPI DECLSPEC_HOTPATCH PeekMessageW( MSG *msg_out, HWND hwnd, UINT first, UINT last, UINT flags )
+ {
+-    return NtUserPeekMessage( msg_out, hwnd, first, last, flags );
++    BOOL ret = NtUserPeekMessage( msg_out, hwnd, first, last, flags );
++    if (ret && (flags & PM_REMOVE) && msg_out->message == WM_KEYDOWN) kakao_file_paste( msg_out );
++    return ret;
+ }
+ 
+ 
+@@ -730,7 +732,9 @@
+  */
+ BOOL WINAPI DECLSPEC_HOTPATCH GetMessageW( MSG *msg, HWND hwnd, UINT first, UINT last )
+ {
+-    return NtUserGetMessage( msg, hwnd, first, last );
++    BOOL ret = NtUserGetMessage( msg, hwnd, first, last );
++    if (ret > 0 && msg->message == WM_KEYDOWN) kakao_file_paste( msg );
++    return ret;
+ }
+ 
+ 
+--- a/dlls/user32/user_private.h
++++ b/dlls/user32/user_private.h
+@@ -50,6 +50,7 @@
+                                 const void *buffer, size_t size );
+ extern void free_cached_data( UINT format, HANDLE handle );
+ extern HANDLE render_synthesized_format( UINT format, UINT from );
++extern void kakao_file_paste( MSG *msg );
+ extern BOOL drag_drop_enter( UINT entries_size, const struct format_entry *entries );
+ extern void drag_drop_leave(void);
+ extern DWORD drag_drop_drag( HWND hwnd, POINT point, DWORD effect );

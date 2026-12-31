@@ -38,6 +38,8 @@ group=06-emoji
 cmp x86_64.out i386.out
 group=01-qt-transparency/07-clipboard
 python3 /checks/check-visual.py
+group=07-clipboard
+python3 /checks/check-files.py
 group=04-menu-focus
 python3 /checks/check-focus.py
 python3 /checks/check-menu.py

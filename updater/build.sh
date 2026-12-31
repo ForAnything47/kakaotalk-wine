@@ -37,3 +37,7 @@ clang -target x86_64-w64-windows-gnu -isystem /build/stage/opt/kakaotalk-wine/in
     -D__WINESRC__ -fno-stack-protector -O1 -c "$base/tests/visual.c" -o visual.obj
 lld-link -entry:start -subsystem:console -nodefaultlib -out:visual.exe visual.obj \
     -libpath:/build/stage/opt/kakaotalk-wine/lib/wine/x86_64-windows libkernel32.a libuser32.a libmsvcrt.a libgdi32.a libopengl32.a
+clang -target x86_64-w64-windows-gnu -isystem /build/stage/opt/kakaotalk-wine/include/wine/msvcrt -isystem /build/stage/opt/kakaotalk-wine/include/wine/windows \
+    -D__WINESRC__ -fno-stack-protector -O1 -c "$base/tests/files.c" -o files.obj
+lld-link -entry:start -subsystem:console -nodefaultlib -out:files.exe files.obj \
+    -libpath:/build/stage/opt/kakaotalk-wine/lib/wine/x86_64-windows libkernel32.a libuser32.a libmsvcrt.a libole32.a libshell32.a
