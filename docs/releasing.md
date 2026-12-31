@@ -37,17 +37,17 @@ tar -tzf dist/development/kakaotalk-wine-update.tar.gz
 2. 아래 리비전과 버전은 예시입니다. 매번 사용하지 않은 값을 선택합니다. 검증한 같은 커밋에서 생성과 확인을 진행하세요.
 
 ```sh
-make runner JOBS=6 UNIX_OPT=2 REVISION=jammy-v1-0-0-rc1-final
-make release VERSION=v1.0.0-rc.1 REVISION=jammy-v1-0-0-rc1-final
-make verify-release VERSION=v1.0.0-rc.1
+make runner JOBS=6 UNIX_OPT=2 REVISION=jammy-v1-0-0-rc2-clipboard
+make release VERSION=v1.0.0-rc.2 REVISION=jammy-v1-0-0-rc2-clipboard
+make verify-release VERSION=v1.0.0-rc.2
 ```
 
 깨끗한 Git 커밋에서 고정된 Jammy 기준 환경과 최적화 수준 2로 새로 빌드한 경우에만 러너 옆에 `build-record.json`이 생성됩니다. 이 기록은 검사에 필요한 로컬 파일입니다. 이전 빌드, `--stage` 재사용, 최적화 수준 1은 배포 후보에 쓰지 않습니다. 예전 파일에 기록을 임의로 추가하지 마세요.
 
-`VERSION`은 프로젝트의 배포 버전이고 `REVISION`은 빌드 식별자입니다. 빌드 작업 폴더는 Wine 버전과 식별자로 구분합니다. `make release`는 검증한 파일의 이름을 바꿔 `dist/releases/v1.0.0-rc.1/`에 복사합니다.
+`VERSION`은 프로젝트의 배포 버전이고 `REVISION`은 빌드 식별자입니다. 빌드 작업 폴더는 Wine 버전과 식별자로 구분합니다. `make release`는 검증한 파일의 이름을 바꿔 `dist/releases/v1.0.0-rc.2/`에 복사합니다.
 
-- `kakaotalk-wine-1.0.0-rc.1-x86_64.tar.gz` — 실행용 러너
-- `kakaotalk-wine-1.0.0-rc.1-source.tar.gz` — 패치가 적용된 전체 대응 소스
+- `kakaotalk-wine-1.0.0-rc.2-x86_64.tar.gz` — 실행용 러너
+- `kakaotalk-wine-1.0.0-rc.2-source.tar.gz` — 패치가 적용된 전체 대응 소스
 - `kakaotalk-wine-update.tar.gz` — 관리 도구
 - `manifest.json`, `SHA256SUMS` — 빌드 기록과 파일별 해시
 
@@ -58,9 +58,9 @@ README에 표기한 버전과 러너 파일명, 관리 도구 해시가 실제 �
 서명하지 않은 검사는 파일 일치만 확인합니다. 발행자 키를 별도 관리하고 공개키의 신뢰 경로를 준비한 뒤에만 아래 예시를 사용하세요. 개인키는 프로젝트 외부에 둡니다. 저장소와 검증 도구는 키를 생성하거나 서명을 자동으로 발행하지 않습니다.
 
 ```sh
-dir=dist/releases/v1.0.0-rc.1
+dir=dist/releases/v1.0.0-rc.2
 openssl dgst -sha256 -sign "$KEY" -out "$dir/SHA256SUMS.sig" "$dir/SHA256SUMS"
-make verify-release VERSION=v1.0.0-rc.1 PUBLIC_KEY=/path/to/publisher-public.pem
+make verify-release VERSION=v1.0.0-rc.2 PUBLIC_KEY=/path/to/publisher-public.pem
 ```
 
 서명된 후보는 공개키가 있어야 확인할 수 있습니다. 목록 서명은 설치기의 개별 러너 서명과 구분합니다. 목록 서명을 먼저 검증한 후 러너에 해당하는 해시를 설치기의 `--runner-sha256`에 지정하세요. 확인한 목록 서명 자체를 설치기의 `--signature`로 넘기지 마세요.

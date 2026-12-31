@@ -21,6 +21,8 @@ if [[ ! -d src ]]; then
     # Record changes in the files distributed with the runner.
     for file in $(awk '/^\+\+\+ b\// {print substr($2,3)}' /kit/patches/*/*.patch | sort -u); do
         case "$file" in
+            dlls/winex11.drv/clipboard.c|dlls/user32/clipboard.c|dlls/user32/message.c|dlls/user32/user_private.h)
+                echo '/* Modified by KakaoTalk Wine contributors, 2026-12-31. */' ;;
             *.spec|*/Makefile.in) echo '# Modified by KakaoTalk Wine contributors, 2026-12-27.' ;;
             *) echo '/* Modified by KakaoTalk Wine contributors, 2026-12-27. */' ;;
         esac >>"src/$file"
